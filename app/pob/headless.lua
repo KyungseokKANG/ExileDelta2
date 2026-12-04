@@ -592,7 +592,79 @@ function es_apply_prefs(p)
 	frame()
 end
 
+-- PoE2 카카오/사이트 내부 API 는 장비만 줌 (패시브 · 스킬 없음) → 이전 빌드(트리 · 스킬)에 장비와 레벨만 바꿔 끼움
+local function equipOnly(char)
+	local p = char.passives
+	local hasTree = type(p) == "table" and type(p.hashes) == "table" and #p.hashes > 0
+	local hasSkills = type(char.skills) == "table" and #char.skills > 0
+	return not hasTree and not hasSkills
+end
+
+-- PoB 의 ImportItem 은 비영문 이름을 sanitiseText 로 '???' 로 깨뜨린다. 가져오기 직후, 받은 JSON 에
+-- 남아 있는 원본(레어·마법의 한글 생성 이름)을 해당 슬롯 아이템에 되살린다 (유니크는 영문 식별명 유지).
+local ES_SLOTMAP = { Weapon = "Weapon 1", Offhand = "Weapon 2", Weapon2 = "Weapon 1 Swap",
+	Offhand2 = "Weapon 2 Swap", Helm = "Helmet", BodyArmour = "Body Armour", Gloves = "Gloves",
+	Boots = "Boots", Amulet = "Amulet", Ring = "Ring 1", Ring2 = "Ring 2", Ring3 = "Ring 3", Belt = "Belt" }
+
+local function esRestoreItemNames(char)
+	local itemsTab = build and build.itemsTab
+	if not itemsTab or type(char.equipment) ~= "table" then return end
+	itemsTab:PopulateSlots()
+	for _, d in ipairs(char.equipment) do
+		local nm = d.koName or d.name  -- 원본 한글 이름 (유니크는 koName 에만 있음)
+		if type(nm) == "string" and nm ~= "" and nm:find("[\128-\255]") then
+			local slotName = ES_SLOTMAP[d.inventoryId or ""]
+			local slot = slotName and itemsTab.slots[slotName]
+			local it = slot and slot.selItemId and itemsTab.items[slot.selItemId]
+			if it then
+				it.title = nm
+				it.name = nm .. ", " .. (it.baseName or "")
+			end
+		end
+	end
+end
+
+function es_update_equipment(json, baseXml)
+	local dkjson = require "dkjson"
+	local input = dkjson.decode(json)
+	local char = input.character or input
+	es_load_xml(baseXml, "")
+	local it = build.importTab
+	local c = it.controls
+	local oldItems, oldSkills = c.charImportItemsClearItems.state, c.charImportItemsClearSkills.state
+	c.charImportItemsClearItems.state = true   -- 장비는 받은 것으로 바꿈 (트리 주얼은 그대로)
+	c.charImportItemsClearSkills.state = false -- 스킬 · 젬 구성은 기존 빌드 그대로
+	local ok, e = pcall(function()
+		it:ImportItemsAndSkills({ equipment = char.equipment or { }, skills = { }, level = char.level,
+			name = char.name, class = char.class, league = char.league })
+	end)
+	c.charImportItemsClearItems.state, c.charImportItemsClearSkills.state = oldItems, oldSkills
+	if not ok then error(e) end
+	pcall(esRestoreItemNames, char)
+	if tonumber(char.level) then
+		build.characterLevelAutoMode = false  -- PoB2 '레벨 자동'(찍은 포인트로 추정)이 실제 레벨을 덮어쓰지 않게
+		build.characterLevel = tonumber(char.level)
+		if build.controls and build.controls.characterLevel then build.controls.characterLevel:SetText(char.level) end
+	end
+	build.modFlag = true
+	build.buildFlag = true
+	frame()
+	return true
+end
+
 function es_load_character_json(json, prevXml)
+	do
+		local dkjson = require "dkjson"
+		local input = dkjson.decode(json) or { }
+		if equipOnly(input.character or input) then
+			if not (prevXml and #prevXml > 0) then
+				error("이 캐릭터 정보에는 장비만 있어서 패시브 트리 · 스킬이 담긴 빌드(PoB2 코드)가 먼저 필요합니다")
+			end
+			es_update_equipment(json, prevXml)
+			pcall(fixMainActive)
+			return true
+		end
+	end
 	local prefs
 	if prevXml and #prevXml > 0 then
 		local ok, r = pcall(function() es_load_xml(prevXml, "") return es_get_prefs() end)
@@ -619,12 +691,15 @@ function es_load_character_json_raw(json)
 	char.passives = char.passives or { }
 	char.passives.hashes = char.passives.hashes or { }
 	char.passives.specialisations = char.passives.specialisations or { }
+	char.passives.jewel_data = char.passives.jewel_data or { }
+	char.passives.mastery_effects = char.passives.mastery_effects or { }
 	char.jewels = char.jewels or char.passives.items or { }
 	char.equipment = char.equipment or { }
 	char.skills = char.skills or { }
 	build.importTab:ImportPassiveTreeAndJewels(char, true)
 	frame()
 	build.importTab:ImportItemsAndSkills(char, true, true, false)
+	pcall(esRestoreItemNames, char)
 	frame()
 	pcall(enableVaalSecondary)
 	-- PoB 와 동일: 주 스킬은 PoB 의 GuessMainSocketGroup(젬이 가장 많은 그룹), Full DPS 포함은 비움
@@ -1401,12 +1476,21 @@ end
 local EQUIP_SLOTS = { "Weapon 1", "Weapon 2", "Helmet", "Body Armour", "Gloves", "Boots", "Amulet",
 	"Ring 1", "Ring 2", "Ring 3", "Belt" }
 
+-- PoB 데이터의 키워드 표시 '[Resistances|Fire Resistance]' · '[Spirit]' → 보이는 글자만 (표시·번역용)
+local function esCleanLine(s)
+	s = s:gsub("%[([^%[%]|]*)|([^%[%]]*)%]", "%2")
+	s = s:gsub("%[([^%[%]]*)%]", "%1")
+	return s
+end
+
 local function itemLines(item)
 	local out = { }
-	for _, key in ipairs({ "enchantModLines", "scourgeModLines", "implicitModLines", "explicitModLines", "crucibleModLines" }) do
+	-- PoE2: rune · desecrated 추가 (PoE1 전용 scourge · crucible 은 비어 있어도 무해)
+	for _, key in ipairs({ "enchantModLines", "runeModLines", "scourgeModLines", "implicitModLines",
+		"explicitModLines", "desecratedModLines", "crucibleModLines" }) do
 		for _, ml in ipairs(item[key] or { }) do
 			if item:CheckModLineVariant(ml) and ml.line and ml.line ~= "" then
-				out[#out + 1] = { line = ml.line, kind = key:gsub("ModLines", ""),
+				out[#out + 1] = { line = esCleanLine(ml.line), kind = key:gsub("ModLines", ""),
 					crafted = ml.crafted or nil, fractured = ml.fractured or nil }
 			end
 		end
@@ -1460,7 +1544,7 @@ function es_equipment()
 		local opts = { }
 		for _, id in ipairs(slot.items or { }) do
 			local it = itemsTab.items[id]
-			if it then opts[#opts + 1] = { id = id, name = it.name, rarity = it.rarity } end
+			if it then opts[#opts + 1] = { id = id, name = it.name, title = it.title, base = it.baseName, rarity = it.rarity } end
 		end
 		res.slots[#res.slots + 1] = { slot = slotName, kind = kind, label = label, nodeId = slot.nodeId,
 			item = itemInfo(itemsTab.items[slot.selItemId]), options = opts }
@@ -1583,7 +1667,7 @@ function es_flasks()
 			local opts = { }
 			for _, id in ipairs(slot.items or { }) do
 				local it = itemsTab.items[id]
-				if it then opts[#opts + 1] = { id = id, name = it.name, rarity = it.rarity } end
+				if it then opts[#opts + 1] = { id = id, name = it.name, title = it.title, base = it.baseName, rarity = it.rarity } end
 			end
 			local e = { slot = sname, active = slot.active == true, item = itemInfo(item), options = opts }
 			if item then
@@ -1620,6 +1704,7 @@ local function makeBaseItem(baseEntry, rarity, title)
 	item.baseName = baseEntry.name
 	item.buffModLines = { }
 	item.enchantModLines = { }
+	item.runeModLines = { }  -- PoB2: 룬 줄 (PoE1 엔 없음) — 초기화 안 하면 BuildAndParseRaw 에서 nil 길이 오류
 	item.classRequirementModLines = { }
 	item.scourgeModLines = { }
 	item.implicitModLines = { }
@@ -1664,7 +1749,9 @@ end
 function es_item_catalog(slotName)
 	ensureItemDBs()
 	local itemsTab = build.itemsTab
+	local allSlots = (slotName == nil or slotName == "")  -- 슬롯 없이 부르면(＋아이템 추가) 전부
 	local function valid(it)
+		if allSlots then return true end
 		local ok, r = pcall(function() return itemsTab:IsItemValidForSlot(it, slotName) end)
 		return ok and r
 	end
@@ -1706,12 +1793,13 @@ local affixCache = { }
 -- 접두/접미로 고를 수 있는 옵션 묶음 (PoB UpdateAffixControl 과 같은 묶음: statOrder 가 같은 티어들을 한 줄로)
 local function affixGroups(item, affixType)
 	local inf = ""
-	for _, ii in ipairs(itemLib.influenceInfo.default) do if item[ii.key] then inf = inf .. ii.key .. "," end end
+	for _, ii in ipairs((itemLib.influenceInfo and itemLib.influenceInfo.default) or { }) do if item[ii.key] then inf = inf .. ii.key .. "," end end
 	local key = tostring(item.baseName) .. "|" .. tostring(item.rarity) .. "|" .. affixType .. "|" .. inf
 	if affixCache[key] then return affixCache[key] end
 	local list = { }
 	for modId, mod in pairs(item.affixes or { }) do
-		if mod.type == affixType and not item:CheckIfModIsDelve(mod) and item:CanHaveMod(mod, { }) then
+		-- PoB2: CheckIfModIsDelve/CanHaveMod(PoE1) 제거됨 → GetModSpawnWeight 로 그 아이템에 뜰 수 있는 옵션만
+		if mod.type == affixType and item:GetModSpawnWeight(mod) > 0 then
 			list[#list + 1] = modId
 		end
 	end
@@ -1742,6 +1830,71 @@ local function affixGroups(item, affixType)
 	return groups
 end
 
+-- PoB ItemsTab '모드 추가' 팝업과 같은 특수 모드 소스: 에센스 / 훼손 / 타락.
+-- 일반 접두·접미는 affixGroups(접두/접미 편집칸)에, 직접 입력은 자유 입력칸에 이미 있다.
+local DESEC_TAGS = { ulaman_mod = true, amanamu_mod = true, kurgal_mod = true, unveiled_mod = true }
+
+local function cleanLines(mod)
+	local t = { }
+	for _, l in ipairs(mod) do if type(l) == "string" then t[#t + 1] = l end end
+	return t
+end
+
+local function specialModList(item, source)
+	local out = { }
+	if not (item and item.affixes) then return out end
+	if source == "essence" then
+		local itemType = (item.type == "Staff" and item.base.subType) or item.type
+		for _, essence in pairs(data.essences or { }) do
+			local modId = essence.mods and essence.mods[itemType]
+			local mod = modId and ((item.affixes and item.affixes[modId]) or (data.itemMods.Exclusive and data.itemMods.Exclusive[modId]))
+			if mod then
+				out[#out + 1] = { key = "ess:" .. essence.name, lines = cleanLines(mod), mtype = mod.type or "Suffix",
+					modTags = mod.modTags, note = essence.name, sort1 = essence.type or 0, sort2 = essence.tierLevel or 0 }
+			end
+		end
+	elseif source == "desecrated" then
+		for modId, mod in pairs((data.itemMods.Desecrated) or { }) do
+			local desec = false
+			for _, tag in ipairs(mod.modTags or { }) do if DESEC_TAGS[tag] then desec = true break end end
+			if desec and item:GetModSpawnWeight(mod) > 0 then
+				out[#out + 1] = { key = "des:" .. modId, lines = cleanLines(mod), mtype = mod.type or "Suffix",
+					modTags = mod.modTags, note = "", sort1 = 0, sort2 = mod.level or 0 }
+			end
+		end
+	elseif source == "corrupted" then
+		for modId, mod in pairs((data.itemMods.Corruption) or { }) do
+			if item:GetModSpawnWeight(mod) > 0 then
+				out[#out + 1] = { key = "cor:" .. modId, lines = cleanLines(mod), mtype = mod.type or "implicit",
+					modTags = mod.modTags, note = "", sort1 = 0, sort2 = mod.level or 0 }
+			end
+		end
+	end
+	table.sort(out, function(a, b)
+		if a.sort1 ~= b.sort1 then return a.sort1 > b.sort1 end
+		if a.sort2 ~= b.sort2 then return a.sort2 > b.sort2 end
+		return (a.key or "") < (b.key or "")
+	end)
+	return out
+end
+
+-- 특수 모드 한 가지를 draft 아이템에 추가 옵션 줄로 붙인다 (PoB addModifier 와 동일: explicit + custom).
+local function applySpecialMod(item, source, key)
+	for _, e in ipairs(specialModList(item, source)) do
+		if e.key == key then
+			item.explicitModLines = item.explicitModLines or { }
+			for _, l in ipairs(e.lines) do
+				local ml = { line = l, modTags = e.modTags or { }, custom = true }
+				if source == "desecrated" then ml.desecrated = true end
+				table.insert(item.explicitModLines, ml)
+			end
+			item:BuildAndParseRaw()
+			return true
+		end
+	end
+	return false
+end
+
 local function draftInfo(withAffixes)
 	local item = esDraft
 	if not item then return { error = "no draft" } end
@@ -1749,7 +1902,7 @@ local function draftInfo(withAffixes)
 		crafted = item.crafted or nil, quality = item.quality, raw = item:BuildRaw(), lines = { },
 		variants = item.variantList, variant = item.variant, affixLimit = item.affixLimit,
 		catalyst = item.catalyst and CATALYST_NAMES[item.catalyst] or nil, catalystQuality = item.catalystQuality, influences = { } }
-	for _, ii in ipairs(itemLib.influenceInfo.default) do
+	for _, ii in ipairs((itemLib.influenceInfo and itemLib.influenceInfo.default) or { }) do
 		if item[ii.key] then info.influences[#info.influences + 1] = ii.display end
 	end
 	for _, key in ipairs({ "enchant", "implicit", "explicit" }) do
@@ -1820,6 +1973,7 @@ function es_draft_edit(specJson)
 	local spec = (require "dkjson").decode(specJson) or { }
 	local item = esDraft
 	if not item then return { error = "no draft" } end
+	if spec.slot then esDraftSlot = spec.slot end  -- ＋아이템 추가: 넣을 부위를 바꾸면 '지금 장비 대비' 다시 계산
 	if spec.variant then
 		item.variant = tonumber(spec.variant)
 		item:BuildAndParseRaw()
@@ -1899,6 +2053,10 @@ function es_draft_edit(specJson)
 		table.insert(item[key], ml)
 		item:BuildAndParseRaw()
 	end
+	if spec.special and spec.special.source and spec.special.key then
+		-- 특수 모드(에센스/훼손/타락) 한 줄 추가. 추가 후엔 보통 옵션 줄처럼 ✕ 로 지우고 수치 조절 가능
+		applySpecialMod(item, spec.special.source, spec.special.key)
+	end
 	if spec.raw then
 		local it = es_newobj("Item", spec.raw)
 		if it and it.base then item = it esDraft = it end
@@ -1909,6 +2067,21 @@ end
 
 function es_draft_info()
 	return draftInfo(true)
+end
+
+-- 특수 모드 소스별 목록 (에센스/훼손/타락) — 각 모드: {key, lines(원문 줄들), mtype, note}
+function es_draft_specials()
+	local item = esDraft
+	if not item then return { error = "no draft" } end
+	local res = { }
+	for _, source in ipairs({ "essence", "desecrated", "corrupted" }) do
+		local list = { }
+		for _, e in ipairs(specialModList(item, source)) do
+			list[#list + 1] = { key = e.key, lines = e.lines, mtype = e.mtype, note = e.note }
+		end
+		res[source] = list
+	end
+	return res
 end
 
 -------------------------------------------------------------------------------
@@ -2121,7 +2294,7 @@ function es_optimize(specJson)
 	end
 	local inflNames = { }
 	for _, k in ipairs(bestR.infl) do
-		for _, ii in ipairs(itemLib.influenceInfo.default) do if ii.key == k then inflNames[#inflNames + 1] = ii.display end end
+		for _, ii in ipairs((itemLib.influenceInfo and itemLib.influenceInfo.default) or { }) do if ii.key == k then inflNames[#inflNames + 1] = ii.display end end
 	end
 	return { key = key, empty = bestR.empty, base = pickStats(calcBase), final = pickStats(finalOut),
 		current = cur and cur.name or "", baseName = baseName, chosen = chosen,
@@ -2160,6 +2333,38 @@ function es_draft_equip(slotName)
 	local fresh = es_newobj("Item", item:BuildRaw())
 	itemsTab:AddItem(fresh, true)
 	return es_set_slot(slotName, fresh.id)
+end
+
+-- ＋아이템 추가: 빌드 아이템 목록에만 넣는다 (장착은 안 함 — 각 부위 드롭다운에 선택지로 뜸)
+function es_draft_add()
+	local item = esDraft
+	if not item then return { error = "no draft" } end
+	local itemsTab = build.itemsTab
+	local fresh = es_newobj("Item", item:BuildRaw())
+	itemsTab:AddItem(fresh, true)  -- noAutoEquip = true
+	itemsTab:PopulateSlots()
+	itemsTab:AddUndoState()
+	build.buildFlag = true
+	frame()
+	return { ok = true, id = fresh.id }
+end
+
+-- ＋아이템 추가: 지금 만든 draft 가 들어갈 수 있는 실제 장비 부위들 (라벨·현재 아이템 포함)
+function es_draft_slots()
+	local item = esDraft
+	if not item then return { error = "no draft" } end
+	local itemsTab = build.itemsTab
+	local eq = es_equipment()
+	local out = { }
+	for _, s in ipairs(eq.slots) do
+		local ok, v = pcall(function() return itemsTab:IsItemValidForSlot(item, s.slot) end)
+		if ok and v then
+			out[#out + 1] = { slot = s.slot, label = s.label, kind = s.kind,
+				current = s.item and s.item.name or nil, title = s.item and s.item.title or nil,
+				base = s.item and s.item.base or nil, rarity = s.item and s.item.rarity or nil }
+		end
+	end
+	return { slots = out }
 end
 
 -------------------------------------------------------------------------------

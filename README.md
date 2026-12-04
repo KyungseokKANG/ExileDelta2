@@ -120,8 +120,10 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1 -NoRun  # dist\ExileDelta2.
 ## 고마운 프로젝트들
 
 - [Path of Building Community — PoE2](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2) (MIT): DPS/EHP 계산은 전부 PoB2로 합니다. 프로그램에 넣어서 배포하지 않고, 실행할 때 공식 릴리스를 받아서 씁니다.
+- [PobTools-zh](https://github.com/Hsiung-Shao/PobTools-zh): PoE2 게임 데이터에서 추출한 한글 옵션 · 패시브 · 이름 번역 (게임 번역 권리는 GGG)
 - [Exiled Exchange 2](https://github.com/Kvan7/Exiled-Exchange-2) (MIT): 한글 클라이언트 옵션 문장 · 아이템 이름 데이터
 - [RePoE fork](https://repoe-fork.github.io/poe2/): PoE2 아이템 옵션 · 베이스 데이터
+- [colding-poe-ko2en](https://github.com/chomg88/colding-poe-ko2en): 게임에서 뽑은 한↔영 이름 사전 — 레어 · 주얼의 생성 이름 한글화에 사용 (게임 번역 권리는 GGG)
 - [PySide6](https://doc.qt.io/qtforpython/), [lupa](https://github.com/scoder/lupa), [requests](https://github.com/psf/requests)
 
 ## 라이선스

@@ -21,6 +21,9 @@ def files() -> list[Path]:
     out = [p for p in (ROOT / "app").rglob("*.py") if "__pycache__" not in p.parts]
     out.append(ROOT / "app" / "pob" / "headless.lua")
     out += sorted((ROOT / "data").glob("*.json"))
+    oauth = ROOT / "oauth.txt"  # 있으면 exe/업데이트에 포함 (내 명의 OAuth client_id·redirect — public client)
+    if oauth.exists():
+        out.append(oauth)
     return sorted(set(out))
 
 

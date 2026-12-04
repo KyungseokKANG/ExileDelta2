@@ -28,7 +28,7 @@ MAX_TRIES = 3
 def _deps() -> None:  # pragma: no cover - 호출하지 않음. PyInstaller 가 의존성을 찾도록 import 만 적어 둔다
     import argparse, base64, bisect, calendar, codecs, collections, concurrent.futures, contextlib, copy, csv  # noqa: E401,F401
     import ctypes, ctypes.wintypes, dataclasses, datetime, decimal, difflib, email, enum, fnmatch, fractions  # noqa: E401,F401
-    import functools, glob, gzip, hashlib, heapq, html, html.parser, http.client, importlib, inspect, io  # noqa: E401,F401
+    import functools, glob, gzip, hashlib, heapq, html, html.parser, http.client, http.server, socketserver, importlib, inspect, io  # noqa: E401,F401
     import itertools, json, locale, logging, lzma, math, operator, platform, pprint, queue, random, re  # noqa: E401,F401
     import secrets, shutil, signal, socket, ssl, statistics, string, struct, subprocess, tempfile, textwrap  # noqa: E401,F401
     import threading, time, traceback, typing, unicodedata, urllib.parse, urllib.request, uuid, weakref  # noqa: E401,F401

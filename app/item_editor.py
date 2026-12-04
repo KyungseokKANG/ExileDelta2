@@ -1050,12 +1050,14 @@ class ItemEditor(QWidget):
             return
         # 선택한 티어의 최고 굴림 수치로 문장 생성 (제작 벤치 옵션은 제작 옵션으로)
         ent = dlg.selected_entry or {}
-        kind = "crafted" if ent.get("crafted") else "desecrated" if ent.get("src") == "desecrated" \
-            else self.kind_combo.currentData()
-        if kind not in ("explicit", "crafted", "desecrated", "fractured"):
+        kind = "rune" if ent.get("src") == "rune" else "crafted" if ent.get("crafted") \
+            else "desecrated" if ent.get("src") == "desecrated" else self.kind_combo.currentData()
+        if kind not in ("explicit", "crafted", "desecrated", "fractured", "rune"):
             kind = "explicit"
         text = RANGE_RE.sub(lambda m: m.group(2), dlg.selected_tier["text"])
-        for part in text.split(" / "):
+        # 룬은 한 룬이 여러 줄(기본 + 결속됨 보너스)을 준다 → 줄마다 룬 옵션으로 추가
+        parts = text.split("\n") if kind == "rune" else text.split(" / ")
+        for part in parts:
             self._add_mod(part, kind)
 
     # ------------------------------------------------------------ 계산

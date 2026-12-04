@@ -11,6 +11,7 @@ import html
 import re
 
 from PySide6.QtCore import Qt, QTimer
+from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
@@ -39,7 +40,38 @@ DIM = "#968b7a"
 RARITY_KO = {"NORMAL": "일반", "MAGIC": "마법", "RARE": "희귀", "UNIQUE": "고유", "RELIC": "유물"}
 RARITY_COL = {"UNIQUE": "#d08a4a", "RARE": "#e8d77a", "MAGIC": "#8f9fff", "NORMAL": "#ddd5c6", "RELIC": "#82d68f"}
 KIND_KO = {"enchant": "인챈트", "implicit": "implicit", "explicit": ""}
+# PoB '모드 추가' 특수 소스 — 일반 접두/접미·직접 입력 외에 게임의 특수 출처로만 붙는 옵션들
+SOURCE_KO = {"essence": "에센스", "desecrated": "훼손", "corrupted": "타락"}
+SOURCE_COL = {"essence": "#8fd6c0", "desecrated": "#c99adf", "corrupted": "#e08a6a"}
 HANGUL = re.compile(r"[가-힣]")
+# 베이스 종류(카테고리) 이름 영문 → 한글 (PoB data.itemBaseTypeList 는 영문 단수형)
+TYPE_KO = {
+    "Body Armour": "갑옷", "Helmet": "투구", "Gloves": "장갑", "Boots": "장화",
+    "Shield": "방패", "Focus": "집중구", "Buckler": "버클러", "Quiver": "화살통",
+    "Amulet": "목걸이", "Talisman": "부적", "Ring": "반지", "Belt": "허리띠", "Charm": "호부",
+    "One Hand Mace": "한손 철퇴", "Two Hand Mace": "양손 철퇴", "Sceptre": "셉터", "Wand": "마법봉",
+    "Staff": "지팡이", "Warstaff": "육척봉", "Quarterstaff": "육척봉", "Spear": "창",
+    "Bow": "활", "Crossbow": "쇠뇌", "One Hand Sword": "한손 검", "Two Hand Sword": "양손 검",
+    "One Hand Axe": "한손 도끼", "Two Hand Axe": "양손 도끼", "Dagger": "단검", "Claw": "클로",
+    "Flail": "도리깨", "Jewel": "주얼", "Flask": "플라스크", "Fishing Rod": "낚싯대",
+    "TrapTool": "덫 도구", "Transcendent Limb": "초월한 지체",
+}
+# 방어 서브타입 등 (PoB2 종류는 "Body Armour: Armour/Energy Shield" 처럼 '종류: 서브/서브')
+SUBTYPE_KO = {
+    "Armour": "방어구", "Evasion": "회피", "Energy Shield": "에너지 보호막",
+    "Life": "생명력", "Mana": "마나", "Radius": "반경", "Warstaff": "육척봉",
+    "Transcendent Arm": "초월 팔", "Transcendent Leg": "초월 다리",
+}
+
+
+def _type_ko(t: str) -> str:
+    """'Body Armour: Armour/Energy Shield' → '갑옷: 방어구/에너지 보호막' (콜론·슬래시 단위로 번역)."""
+    head, _, tail = t.partition(": ")
+    head_ko = TYPE_KO.get(head) or ko2en.name_ko(head) or head
+    if not tail:
+        return head_ko
+    sub_ko = "/".join(SUBTYPE_KO.get(p) or ko2en.name_ko(p) or p for p in tail.split("/"))
+    return f"{head_ko}: {sub_ko}"
 
 
 def _nm(en: str) -> str:
@@ -59,6 +91,9 @@ class ItemCreator(QWidget):
         self.catalog: dict | None = None
         self.busy = 0
         self.edit_mode = False
+        self.add_mode = False
+        self.add_path = ""
+        self._cand_slots: list[dict] = []
         self._pending_edit: dict | None = None
         self.setObjectName("CreatorWin")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
@@ -95,29 +130,37 @@ class ItemCreator(QWidget):
         uv.addWidget(self.u_list, 1)
         self.tabs.addTab(tu, "유니크")
 
-        # 베이스로 만들기
+        # 베이스로 만들기: ① 종류 고르기 → ② 베이스 고르기 → ③ 시작
         tb = QWidget()
         bv = QVBoxLayout(tb)
-        r1 = QHBoxLayout()
-        self.b_rarity = QComboBox()
-        for k, v in (("RARE", "희귀"), ("MAGIC", "마법"), ("NORMAL", "일반")):
-            self.b_rarity.addItem(v, k)
-        self.b_title = QLineEdit()
-        self.b_title.setPlaceholderText("아이템 이름 (희귀)")
-        r1.addWidget(self.b_rarity)
-        r1.addWidget(self.b_title, 1)
-        bv.addLayout(r1)
+        tl = QLabel("① 종류")
+        tl.setStyleSheet("color: #c8a96a; font-weight: bold;")
+        bv.addWidget(tl)
         self.b_type = QComboBox()
+        self.b_type.setMaxVisibleItems(24)
         self.b_type.currentIndexChanged.connect(self._fill_bases)
         bv.addWidget(self.b_type)
+        bl = QLabel("② 베이스 (더블클릭하면 바로 시작)")
+        bl.setStyleSheet("color: #c8a96a; font-weight: bold;")
+        bv.addWidget(bl)
         self.b_search = SearchEdit()
-        self.b_search.setPlaceholderText("베이스 검색")
+        self.b_search.setPlaceholderText("이 종류 안에서 베이스 검색 (한글/영문) — 비우면 전체")
         self.b_search.searchChanged.connect(lambda _t: self._fill_bases())
         bv.addWidget(self.b_search)
         self.b_list = QListWidget()
         self.b_list.itemDoubleClicked.connect(lambda _it: self._new_base())
         bv.addWidget(self.b_list, 1)
-        bb = QPushButton("이 베이스로 시작")
+        r1 = QHBoxLayout()
+        r1.addWidget(QLabel("희귀도"))
+        self.b_rarity = QComboBox()
+        for k, v in (("RARE", "희귀"), ("MAGIC", "마법"), ("NORMAL", "일반")):
+            self.b_rarity.addItem(v, k)
+        r1.addWidget(self.b_rarity)
+        self.b_title = QLineEdit()
+        self.b_title.setPlaceholderText("이름 (선택 — 안 쓰면 자동)")
+        r1.addWidget(self.b_title, 1)
+        bv.addLayout(r1)
+        bb = QPushButton("③ 이 베이스로 시작")
         bb.setObjectName("Primary")
         bb.clicked.connect(self._new_base)
         bv.addWidget(bb)
@@ -192,6 +235,15 @@ class ItemCreator(QWidget):
         self.status = QLabel()
         self.status.setStyleSheet(f"color: {DIM};")
         btns.addWidget(self.status, 1)
+        self.slot_pick_lab = QLabel("넣을 부위")
+        self.slot_pick_lab.setStyleSheet("color: #c8a96a;")
+        self.slot_pick_lab.setVisible(False)
+        btns.addWidget(self.slot_pick_lab)
+        self.slot_pick = QComboBox()
+        self.slot_pick.setMinimumWidth(220)
+        self.slot_pick.setVisible(False)
+        self.slot_pick.activated.connect(self._pick_slot)
+        btns.addWidget(self.slot_pick)
         self.reset_btn = QPushButton("원래대로")
         self.reset_btn.setToolTip("지금 장착한 아이템 상태로 되돌립니다 (아직 적용 안 한 변경 취소)")
         self.reset_btn.clicked.connect(lambda: self._new({"from": "equipped"}))
@@ -220,6 +272,11 @@ class ItemCreator(QWidget):
             return
         self.slot, self.slot_label, self.cid = slot, label, c["id"]
         self.edit_mode = edit
+        self.add_mode = False
+        for i in range(self.tabs.count()):
+            self.tabs.setTabVisible(i, True)
+        self.slot_pick.setVisible(False)
+        self.slot_pick_lab.setVisible(False)
         self.left.setVisible(not edit)
         self.reset_btn.setVisible(edit)
         self.equip_btn.setText("변경 적용" if edit else "이 슬롯에 장착")
@@ -255,6 +312,9 @@ class ItemCreator(QWidget):
             return
         self.slot, self.slot_label, self.cid = slot, label, c["id"]
         self.edit_mode = False
+        self.add_mode = False
+        self.slot_pick.setVisible(False)
+        self.slot_pick_lab.setVisible(False)
         self.left.setVisible(False)
         self.reset_btn.setVisible(False)
         self.equip_btn.setText("이 슬롯에 장착")
@@ -272,6 +332,95 @@ class ItemCreator(QWidget):
         self.raise_()
         self.activateWindow()
 
+    def open_add(self, path: str) -> None:
+        """＋ 유니크 / ＋ 레어: 부위 없이 만든 뒤, 들어갈 수 있는 부위를 골라 장비에 꽂기."""
+        c = self.page._cur()
+        if c is None:
+            return
+        self.slot, self.slot_label, self.cid = "", "", c["id"]
+        self.edit_mode = False
+        self.add_mode = True
+        self.add_path = path
+        uni = path == "unique"
+        self.left.setVisible(True)
+        self.reset_btn.setVisible(False)
+        # 고른 갈래의 탭만 보여줌 (0=유니크, 1=베이스로 만들기, 2=레어 예시, 3=텍스트)
+        for i in range(self.tabs.count()):
+            self.tabs.setTabVisible(i, i == (0 if uni else 1))
+        self.tabs.setCurrentIndex(0 if uni else 1)
+        kind = "유니크" if uni else "레어"
+        self.equip_btn.setText("장비 목록에 추가")
+        self.equip_btn.setToolTip("바로 장착하지 않고 빌드 아이템 목록에만 넣어요 — 장비 칸 드롭다운에서 고르면 그때 장착됩니다")
+        self.resize(1240, self.height())
+        self.setWindowTitle(f"아이템 추가 ({kind}) — {c['name']}")
+        self.head.setText(f"넣을 {kind} 아이템 만들기")
+        self.res_title.setText("<span style='color:#c8a96a; font-weight:bold'>이 부위에 끼면</span>"
+                               f" <span style='color:{DIM}'>· 미리보기일 뿐 자동 장착은 안 함 · 추가하면 드롭다운에 선택지로 떠요</span>")
+        self.info = None
+        self._cand_slots = []
+        self._clear_body()
+        self.title.setText(f"왼쪽에서 {kind}를 골라 시작하세요")
+        self.result.setText("")
+        self.status.setText("목록 불러오는 중…")
+        self.equip_btn.setEnabled(False)
+        self.slot_pick.setVisible(False)
+        self.slot_pick_lab.setVisible(False)
+        self.u_list.clear()
+        self.r_list.clear()
+        self.b_type.clear()
+        self.b_list.clear()
+        self.page._ensure_loaded()
+        self.client.call("item_catalog", {"slot": ""}, self._got_catalog, self._err)  # 슬롯 무관 전체 목록
+        self.show()
+        self.raise_()
+        self.activateWindow()
+
+    def _after_new_add(self, r: dict) -> None:
+        self._show(r, rebuild=True)
+        if not isinstance(r, dict) or r.get("error"):
+            return
+        self.status.setText("넣을 수 있는 부위 찾는 중…")
+        self.client.call("draft_slots", {}, self._got_slots, self._err)
+
+    def _got_slots(self, r: dict) -> None:
+        from equipment_panel import disp_name, slot_name
+
+        slots = (r or {}).get("slots") or []
+        self._cand_slots = slots
+        self.slot_pick.blockSignals(True)
+        self.slot_pick.clear()
+        for s in slots:
+            if s.get("current"):
+                cur = disp_name({"name": s.get("current"), "title": s.get("title"),
+                                 "base": s.get("base"), "rarity": s.get("rarity")})
+            else:
+                cur = "빈 칸"
+            self.slot_pick.addItem(f"{slot_name(s)} · {cur}", s["slot"])
+        self.slot_pick.blockSignals(False)
+        if not slots:
+            self.slot_pick.setVisible(False)
+            self.slot_pick_lab.setVisible(False)
+            self.status.setText("이 아이템을 넣을 수 있는 부위가 없습니다")
+            self.equip_btn.setEnabled(False)
+            return
+        self.slot_pick_lab.setVisible(True)
+        self.slot_pick.setVisible(True)
+        self.status.setText("")
+        default_i = next((i for i, s in enumerate(slots) if not s.get("current")), 0)  # 빈 칸 우선
+        self.slot_pick.setCurrentIndex(default_i)
+        self._apply_pick(slots[default_i])
+
+    def _pick_slot(self, i: int) -> None:
+        if 0 <= i < len(self._cand_slots):
+            self._apply_pick(self._cand_slots[i])
+
+    def _apply_pick(self, s: dict) -> None:
+        from equipment_panel import slot_name
+
+        self.slot = s["slot"]
+        self.slot_label = slot_name(s)
+        self._edit({"slot": s["slot"]}, rebuild=False)  # esDraftSlot 바꿔 '지금 장비 대비' 재계산
+
     def _got_catalog(self, r: dict) -> None:
         self.catalog = r
         self.status.setText("")
@@ -284,8 +433,8 @@ class ItemCreator(QWidget):
         self.tabs.setTabEnabled(2, bool(r.get("rares")))
         self.b_type.blockSignals(True)
         self.b_type.clear()
-        for bt in r.get("baseTypes") or []:
-            self.b_type.addItem(bt["type"], bt["type"])
+        for bt in sorted(r.get("baseTypes") or [], key=lambda bt: _type_ko(bt["type"])):
+            self.b_type.addItem(_type_ko(bt["type"]), bt["type"])  # 한글 카테고리 표시, data 는 영문 종류
         self.b_type.blockSignals(False)
         self._fill_bases()
 
@@ -345,7 +494,8 @@ class ItemCreator(QWidget):
         self.row_lines.clear()
         self.status.setText("만드는 중…")
         self.page._ensure_loaded()
-        self.client.call("draft_new", {"spec": spec}, lambda r: self._show(r, rebuild=True), self._err)
+        cb = self._after_new_add if self.add_mode else (lambda r: self._show(r, rebuild=True))
+        self.client.call("draft_new", {"spec": spec}, cb, self._err)
 
     def _err(self, m: str) -> None:
         self.status.setText(f"실패: {m}")
@@ -568,6 +718,7 @@ class ItemCreator(QWidget):
 
         if r.get("crafted"):
             self._build_affixes(r)
+            self._build_specials(r)
 
         # PoB 텍스트 직접 편집
         raw_box = QFrame()
@@ -790,6 +941,78 @@ class ItemCreator(QWidget):
         self._fill_crafted_lines(r)
         self._update_used()
 
+    # ---------------- 특수 모드 (에센스 / 훼손 / 타락) — PoB '모드 추가' 팝업과 같은 소스
+    def _build_specials(self, r: dict) -> None:
+        box = QFrame()
+        bv = QVBoxLayout(box)
+        bv.setContentsMargins(0, 8, 0, 0)
+        bv.setSpacing(4)
+        head = QLabel("특수 모드 추가  ·  게임의 특수 출처로만 붙는 옵션 (일반 접두·접미 칸과 별개로 한 줄씩 더 붙여요)")
+        head.setObjectName("ConfigSub")
+        bv.addWidget(head)
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        sl = QLabel("출처")
+        sl.setStyleSheet(f"color: {DIM};")
+        row.addWidget(sl)
+        self.sp_source = QComboBox()
+        self.sp_source.setMinimumWidth(110)
+        self.sp_source.addItem("불러오는 중…", None)
+        self.sp_source.setEnabled(False)
+        self.sp_source.activated.connect(lambda _i: self._fill_special_mods())
+        row.addWidget(self.sp_source)
+        self.sp_mod = self._search_combo([], "옵션을 고르면 바로 추가 — 검색 가능 (예: 저항, 생명력)")
+        self.sp_mod.setCurrentIndex(-1)
+        self._bind_search(self.sp_mod, self._add_special)
+        row.addWidget(self.sp_mod, 1)
+        bv.addLayout(row)
+        self.body_l.addWidget(box)
+        self.client.call("draft_specials", {}, self._got_specials, lambda m: self.sp_source.setItemText(0, "불러오기 실패"))
+
+    def _got_specials(self, r: dict) -> None:
+        self._specials = {k: (r.get(k) or []) for k in SOURCE_KO}
+        if not hasattr(self, "sp_source") or self.sp_source is None:
+            return
+        self.sp_source.blockSignals(True)
+        self.sp_source.clear()
+        for src, ko in SOURCE_KO.items():
+            n = len(self._specials.get(src) or [])
+            if n:
+                self.sp_source.addItem(f"{ko} ({n})", src)
+                self.sp_source.setItemData(self.sp_source.count() - 1, QColor(SOURCE_COL[src]), Qt.ItemDataRole.ForegroundRole)
+        if self.sp_source.count() == 0:
+            self.sp_source.addItem("이 베이스엔 특수 모드 없음", None)
+            self.sp_source.setEnabled(False)
+        else:
+            self.sp_source.setEnabled(True)
+        self.sp_source.blockSignals(False)
+        self._fill_special_mods()
+
+    def _fill_special_mods(self) -> None:
+        src = self.sp_source.currentData()
+        mods = (getattr(self, "_specials", {}) or {}).get(src) or []
+        self.sp_mod.blockSignals(True)
+        self.sp_mod.clear()
+        for m in mods:
+            lines = m.get("lines") or []
+            label = " / ".join(ko2en.mod_ko(ln) for ln in lines)
+            if m.get("note"):  # 에센스 이름 등
+                label = f"{_nm(m['note'])} · {label}"
+            self.sp_mod.addItem(label, m.get("key"))
+            self.sp_mod.setItemData(self.sp_mod.count() - 1, " / ".join(lines), Qt.ItemDataRole.ToolTipRole)
+        self.sp_mod.setCurrentIndex(-1)
+        self.sp_mod.lineEdit().clear()
+        self.sp_mod.blockSignals(False)
+
+    def _add_special(self, i: int) -> None:
+        key = self.sp_mod.itemData(i)
+        src = self.sp_source.currentData()
+        if not key or not src:
+            return
+        self.sp_mod.setCurrentIndex(-1)
+        self.sp_mod.lineEdit().clear()
+        self._edit({"special": {"source": src, "key": key}}, rebuild=True)
+
     def _affix_row(self, lay, table, index, name, groups, cur):
         h = QHBoxLayout()
         from PySide6.QtWidgets import QCheckBox
@@ -916,6 +1139,10 @@ class ItemCreator(QWidget):
 
     # ================================================================ 결과 / 장착
     def _render_result(self, r: dict) -> None:
+        if self.add_mode and not self.slot:
+            self.result.setText(f"<span style='color:{DIM}'>넣을 부위를 찾는 중…</span>")
+            self.equip_btn.setEnabled(False)
+            return
         if r.get("valid") is None:
             self.result.setText(f"<span style='color:#e0644c'>이 아이템은 {html.escape(self.slot_label)} 에 넣을 수 없습니다.</span>")
             self.equip_btn.setEnabled(False)
@@ -938,17 +1165,29 @@ class ItemCreator(QWidget):
             self.status.setText("캐릭터가 바뀌었습니다. 창을 다시 열어 주세요.")
             return
         self.equip_btn.setEnabled(False)
-        self.status.setText("장착 중…")
+        self.status.setText("추가 중…" if self.add_mode else "장착 중…")
         cid = self.cid
 
         def ok(res):
-            self.page._apply_result(cid, res, f"{self.slot_label} 옵션 변경 적용" if self.edit_mode else f"{self.slot_label} 에 새 아이템 장착")
+            if self.add_mode:
+                msg = "아이템 목록에 추가"
+            elif self.edit_mode:
+                msg = f"{self.slot_label} 옵션 변경 적용"
+            else:
+                msg = f"{self.slot_label} 에 새 아이템 장착"
+            self.page._apply_result(cid, res, msg)
             self.page.equip.refresh(full=True)
             tw = self.page._tree_win
             if tw is not None and tw.isVisible() and tw.cid == cid and self.slot.startswith("Jewel"):
                 tw.bind(c)
-            self.status.setText("적용했습니다 (빌드에 저장됨)" if self.edit_mode else
-                                "장착했습니다 (빌드에 저장됨 · 장비 칸 드롭다운에서 예전 아이템으로 되돌릴 수 있음)")
+            if self.add_mode:
+                self.status.setText("장비 목록에 추가했어요 — 장비 칸 드롭다운에서 고르면 장착됩니다 (자동 장착 안 함)")
+            else:
+                self.status.setText("적용했습니다 (빌드에 저장됨)" if self.edit_mode else
+                                    "장착했습니다 (빌드에 저장됨 · 장비 칸 드롭다운에서 예전 아이템으로 되돌릴 수 있음)")
             self.equip_btn.setEnabled(True)
 
-        self.client.call("draft_replace" if getattr(self, "edit_mode", False) else "draft_equip", {"slot": self.slot}, ok, self._err)
+        if self.add_mode:
+            self.client.call("draft_add", {}, ok, self._err)
+        else:
+            self.client.call("draft_replace" if self.edit_mode else "draft_equip", {"slot": self.slot}, ok, self._err)

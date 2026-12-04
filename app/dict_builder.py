@@ -126,6 +126,28 @@ def ee_client_strings(lang: str, refresh: bool) -> dict[str, str]:
     return out
 
 
+# PobTools-zh: PoE2 게임 데이터에서 추출한 ko-KR 사전 (영문 → 한글). 번역 권리는 GGG. (MIT 엔진, 게임 자료 GGG)
+# stats.json(옵션·패시브 효과 전부) · passives.json(노드 이름) · items/uniques(이름). THIRD_PARTY_NOTICES 참고.
+POBTOOLS = "https://raw.githubusercontent.com/Hsiung-Shao/PobTools-zh/main/pob-zh-engine/dist/Data/poe2/ko-KR/"
+
+
+_PT_PH = re.compile(r"\{(\d+):[^}]*\}")  # 게임 형식 지정자 '{0:+d}' '{0:.1f}' → '{0}' (수치는 아이템 줄의 부호 그대로)
+
+
+def _norm_ph(s: str) -> str:
+    return _PT_PH.sub(r"{\1}", s)
+
+
+def pobtools(name: str, refresh: bool) -> dict:
+    cp = CACHE / ("pt_" + name)
+    download(POBTOOLS + name, cp, refresh)
+    try:
+        d = json.loads(cp.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return d.get("entries", d) if isinstance(d, dict) else {}
+
+
 def main(refresh: bool | None = None) -> None:
     if refresh is None:
         refresh = "--refresh" in sys.argv
@@ -138,6 +160,32 @@ def main(refresh: bool | None = None) -> None:
                                            encoding="utf-8")
     print(f"names_ko.json: {len(names)} names")
     build_ko_en(refresh)
+    build_rare_names(refresh)
+
+
+# 게임에서 뽑은 한↔영 이름 사전 (레어·마법·주얼의 생성 이름까지). 공식 API 는 영문만 주므로 이걸로 한글화.
+RARE_NAMES_URL = ("https://raw.githubusercontent.com/chomg88/colding-poe-ko2en/main/"
+                  "web/public/data/dict-names-3ce7c78318.json.gz")
+
+
+def build_rare_names(refresh: bool) -> None:
+    """chomg88/colding-poe-ko2en 의 이름 사전(한→영 13만여개)을 영→한 으로 뒤집어 data/rare_names.json 생성."""
+    import gzip
+
+    cp = CACHE / "chomg88_names.json.gz"
+    try:
+        download(RARE_NAMES_URL, cp, refresh)
+        d = json.loads(gzip.decompress(cp.read_bytes()).decode("utf-8"))
+    except Exception as e:  # noqa: BLE001 - 네트워크 실패 시 기존 파일 유지
+        print(f"rare_names.json: skip ({e})")
+        return
+    rev: dict[str, str] = {}
+    for ko, en in d.items():
+        if isinstance(en, str) and en.strip():
+            rev.setdefault(en.strip().lower(), ko.strip())
+    (OUT_DIR / "rare_names.json").write_text(
+        json.dumps(rev, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+    print(f"rare_names.json: {len(rev)} names")
 
 
 PH_RE = re.compile(r"\{(\d+)\}")
@@ -164,6 +212,15 @@ def build_ko_en(refresh: bool) -> None:
     b_en = fetch("base_items.min.json", refresh)
     bases: dict[str, str] = {}
     uniques: dict[str, str] = {}
+    # PobTools-zh (게임 추출, 권위) 이름을 먼저 → 표시 번역에서 우선, EE2 가 빈 곳 보충
+    for en, ko in pobtools("items.json", refresh).items():
+        en, ko = clean_markup(str(en)), clean_markup(str(ko))
+        if en and ko and en != ko:
+            bases.setdefault(ko, en)
+    for en, ko in pobtools("uniques.json", refresh).items():
+        en, ko = clean_markup(str(en)), clean_markup(str(ko))
+        if en and ko and en != ko:
+            uniques.setdefault(ko, en)
     for x in ee_ndjson("ko/items.ndjson", refresh):
         if x.get("name") and x.get("refName") and x["name"] != x["refName"]:
             if x.get("namespace") == "ITEM":
@@ -212,19 +269,41 @@ def build_ko_en(refresh: bool) -> None:
             s = set(class_tags.get(b["item_class"], []))
             s.update(b.get("tags") or [])
             class_tags[b["item_class"]] = sorted(s)
-    # 패시브 트리 노드 효과 (영문 → 한글 표시 전용): PoE2 는 공식 stat 번역 표가 공개돼 있지 않아 옵션 문장 짝을 뒤집어 씀
-    passive: dict[str, str] = {}
-    for ko, en in stats:
-        passive.setdefault(en, ko)
+    # 영문 옵션·패시브 효과 → 한글 표시: PobTools-zh(게임 추출, 권위) 먼저 + EE2 짝 보충.
+    #   passive 는 [영문 템플릿, 한글 템플릿] 목록 ('{0}' 수치 자리). passive_ko 가 골격으로 찾아 수치를 채움.
+    passive: list[list[str]] = []
+    seen_sk: set[str] = set()
+    n_pt = 0
+    for src in ("stats.json", "gems.json"):
+        for en, ko in pobtools(src, refresh).items():
+            en, ko = _norm_ph(clean_markup(str(en))), _norm_ph(clean_markup(str(ko)))
+            if not en or not ko or en == ko:
+                continue
+            sk = _skel(en)
+            if sk in seen_sk:
+                continue
+            seen_sk.add(sk)
+            passive.append([en, ko])
+            n_pt += 1
+    for ko, en in stats:  # EE2 보충 (PobTools 에 없는 골격만)
+        if _skel(en) not in seen_sk:
+            seen_sk.add(_skel(en))
+            passive.append([en, ko])
+    # 패시브 노드 이름 (영문 → 한글): tree_view 노드 제목 표시용
+    node_names: dict[str, str] = {}
+    for en, ko in pobtools("passives.json", refresh).items():
+        en, ko = clean_markup(str(en)), clean_markup(str(ko))
+        if en and ko and en != ko:
+            node_names.setdefault(en, ko)
     out = OUT_DIR / "ko_en.json"
     out.write_text(json.dumps({"game": "poe2", "stats": stats, "bases": bases, "uniques": uniques,
                                "classes": CLASSES_KO, "client": client,
                                "implicit_kinds": implicit_kinds, "base_implicits": base_implicits,
                                "class_tags": class_tags, "mod_tags": mod_tags,
-                               "passive": sorted(passive.items())},
+                               "node_names": node_names, "passive": passive},
                               ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
-    print(f"ko_en.json: {len(pairs)} stat lines (EE2 {n_ee}), {len(bases)} bases, {len(uniques)} uniques, "
-          f"{len(client)} client strings ({out.stat().st_size / 1024:.0f} KB)")
+    print(f"ko_en.json: {len(pairs)} EE2 stat lines, passive {len(passive)} (PobTools {n_pt}), "
+          f"{len(bases)} bases, {len(uniques)} uniques, {len(node_names)} node names ({out.stat().st_size / 1024:.0f} KB)")
 
 
 def _hash_tpl(s: str) -> str:

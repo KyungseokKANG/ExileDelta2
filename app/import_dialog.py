@@ -20,7 +20,6 @@ from PySide6.QtWidgets import (
 
 from asyncjob import run_async
 from dialogs import DragHeader, FramelessDialog
-from editor import NoWheelCombo
 from pob import importers
 
 
@@ -31,6 +30,7 @@ class ImportDialog(FramelessDialog):
         super().__init__(parent)
         self.settings = settings
         self.kind = self.payload = self.name = None
+        self.base_xml: str | None = None  # PoE2 계정 가져오기: 트리 · 스킬이 담긴 PoB2 빌드 (장비는 사이트에서)
         self.source: dict = {}
         self._account = ""
         self._busy = False
@@ -91,12 +91,12 @@ class ImportDialog(FramelessDialog):
 
         bh = QHBoxLayout()
         bh.addStretch(1)
-        cancel = QPushButton("취소")
-        cancel.clicked.connect(self.reject)
+        self.cancel_btn = QPushButton("취소")
+        self.cancel_btn.clicked.connect(self.reject)
         self.ok_btn = QPushButton("가져오기")
         self.ok_btn.setObjectName("Primary")
         self.ok_btn.clicked.connect(self._do_import)
-        bh.addWidget(cancel)
+        bh.addWidget(self.cancel_btn)
         bh.addWidget(self.ok_btn)
         body.addLayout(bh)
 
@@ -106,42 +106,29 @@ class ImportDialog(FramelessDialog):
 
     # ---- 페이지 ----
     def _account_page(self) -> QWidget:
+        import poe2_oauth
+
+        self._oauth_local = poe2_oauth.local_config()  # oauth.txt(로컬/exe) 에서 client_id·포트·realm
         w = QWidget()
         v = QVBoxLayout(w)
         v.setContentsMargins(0, 0, 0, 0)
         v.setSpacing(10)
         row = QHBoxLayout()
         row.setSpacing(8)
-        self.realm = NoWheelCombo()
-        for label, code in importers.REALMS:
-            self.realm.addItem(label, code)
-        self.realm.setCurrentIndex(max(0, self.realm.findData(self.settings.get("realm", "kakao"))))
-        self.realm.setFixedWidth(150)
-        self.realm.currentIndexChanged.connect(lambda _i: self._check_login())
-        # PoE2: 계정 이름 대신 공식 사이트 로그인 (앱 안 브라우저). 계정 이름 칸은 로그인된 이름 표시용
-        self.account = QLineEdit(self.settings.get("account", ""))
-        self.account.setReadOnly(True)
-        self.account.setPlaceholderText("로그인하면 계정 이름이 여기 나와요")
-        self.login_btn = QPushButton("로그인")
-        self.login_btn.clicked.connect(self._login)
-        self.logout_btn = QPushButton("로그아웃")
-        self.logout_btn.clicked.connect(self._logout)
-        self.list_btn = QPushButton("캐릭터 목록")
-        self.list_btn.clicked.connect(self._load_list)
-        row.addWidget(self.realm)
-        row.addWidget(self.account, 1)
-        row.addWidget(self.login_btn)
-        row.addWidget(self.logout_btn)
-        row.addWidget(self.list_btn)
+        self.oauth_btn = QPushButton("GGG OAuth 로그인")
+        self.oauth_btn.setObjectName("Primary")
+        self.oauth_btn.clicked.connect(self._login)
+        row.addWidget(self.oauth_btn)
+        row.addStretch(1)
         v.addLayout(row)
         self.char_list = QListWidget()
         self.char_list.setObjectName("ResultList")
         self.char_list.itemDoubleClicked.connect(lambda _: self._do_import())
         v.addWidget(self.char_list, 1)
         hint = QLabel(
-            "PoE2 는 공개 캐릭터 API 가 없어서, 공식 사이트(카카오게임즈 또는 GGG)에 로그인해서 내 캐릭터를 받아와요.\n"
-            "'로그인'을 누르면 앱 안에 로그인 창이 뜨고, 로그인 정보는 이 PC 의 앱 전용 저장소에만 남아요. "
-            "한 번 로그인해 두면 '1분마다 갱신'도 됩니다."
+            "'GGG OAuth 로그인'을 누르면 브라우저에서 로그인 → 승인하면 캐릭터 목록이 떠요. "
+            "트리 · 스킬 · 장비를 전부 가져오고 '1분마다 갱신'도 됩니다. 로그인 정보는 이 PC 에만 저장돼요.\n"
+            "목록에서 캐릭터를 더블클릭하면 가져옵니다."
         )
         hint.setWordWrap(True)
         hint.setObjectName("SectionLabel")
@@ -168,8 +155,11 @@ class ImportDialog(FramelessDialog):
         self.pages.setCurrentIndex(i)
         self.settings["import_mode"] = i
         self._set_status("")
+        # 계정 탭(0): 로그인 버튼 하나로 진행 → 아래 취소/가져오기 숨김. 코드 탭(1): 가져오기 버튼 필요
+        self.cancel_btn.setVisible(i == 1)
+        self.ok_btn.setVisible(i == 1)
         if i == 0:
-            self._check_login()
+            self._account_enter()
 
     def _set_status(self, text: str, error: bool = False, big: bool = False) -> None:
         self.status.setText(text)
@@ -184,72 +174,72 @@ class ImportDialog(FramelessDialog):
         self._busy = busy
         self.ok_btn.setEnabled(not busy)
         self.ok_btn.setText("가져오는 중…" if busy else "가져오기")
-        self.list_btn.setEnabled(not busy)
+        self.oauth_btn.setEnabled(not busy)
         self.busy_bar.setVisible(busy)
         if text:
             self._set_status(text, big=busy)
 
-    # ---- 계정 (PoE2: 공식 사이트 로그인) ----
-    def _check_login(self) -> None:
-        """로그인 상태를 확인해서 계정 이름 · 버튼 표시."""
-        import poe2_account
+    # ---- 계정 (PoE2: 공식 OAuth 로그인, 버튼 하나) ----
+    def _oauth_params(self) -> tuple[str, str, int]:
+        """(client_id, realm, port) — oauth.txt(로컬/exe) 우선, 없으면 설정/기본값."""
+        import poe2_oauth
 
-        realm = self.realm.currentData()
-        self.settings["realm"] = realm
-        self._set_status("로그인 상태 확인 중…")
+        lo = self._oauth_local or {}
+        cid = lo.get("client_id") or self.settings.get("oauth_client_id", "kasmablue")
+        realm = lo.get("realm") or self.settings.get("realm", "kakao")
+        port = lo.get("port") or self.settings.get("oauth_port") or poe2_oauth.DEFAULT_PORT
+        self._realm = realm
+        return cid, realm, int(port)
 
-        def done(st):
-            if self.realm.currentData() != realm:
-                return
-            if st.get("loggedIn"):
-                self.account.setText(st.get("account") or "")
-                self._set_status(f"{poe2_account.SITES[realm][0]} 로그인됨. '캐릭터 목록'을 눌러 주세요.")
-            else:
-                self.account.setText("")
-                self._set_status("로그인이 필요해요. '로그인'을 눌러 주세요.")
-            self.logout_btn.setEnabled(bool(st.get("loggedIn")))
+    def _account_enter(self) -> None:
+        """계정 탭을 열 때: 이미 로그인(토큰)돼 있으면 캐릭터 목록을 바로 불러옴."""
+        import poe2_oauth
 
-        run_async(lambda: poe2_account.status(realm), done, lambda m: self._set_status(m, True))
+        cid, realm, _port = self._oauth_params()
+        if poe2_oauth.logged_in(realm):
+            self._load_chars(realm)
+        else:
+            self._set_status("'GGG OAuth 로그인'을 눌러 주세요.")
 
     def _login(self) -> None:
-        import poe2_account
+        import poe2_oauth
 
-        realm = self.realm.currentData()
-        if poe2_account.login_dialog(realm, self):
-            self._check_login()
-            self._load_list()
-
-    def _logout(self) -> None:
-        import poe2_account
-
-        poe2_account.logout(self.realm.currentData())
-        self.account.setText("")
-        self.char_list.clear()
-        self.logout_btn.setEnabled(False)
-        self._set_status("로그아웃했어요. 이 앱에 저장된 로그인 정보를 지웠습니다.")
-
-    def _load_list(self) -> None:
         if self._busy:
             return
-        name = self.account.text().strip()
-        realm = self.realm.currentData()
-        self.settings.update(realm=realm)
-        self._set_busy(True, "캐릭터 목록 받는 중…")
-        run_async(lambda: importers.list_characters(name, realm), self._on_list, self._on_err)
+        cid, realm, port = self._oauth_params()
+        self._set_status("브라우저에서 로그인하고 승인해 주세요…")
+        res = poe2_oauth.oauth_dialog(cid, realm, port, self)
+        if res and res.get("characters") is not None:
+            self._fill_list(res["characters"])
+        elif res and res.get("token"):
+            self._load_chars(realm)  # 토큰은 받았는데 목록을 못 받았으면 다시 시도
+        else:
+            p = (res or {}).get("params") or {}
+            if p.get("error"):
+                self._set_status(f"로그인 거부/오류: {p.get('error')} {p.get('error_description') or ''}", True)
+            else:
+                self._set_status("로그인이 완료되지 않았어요. 다시 시도해 주세요.")
 
-    def _on_list(self, res) -> None:
+    def _load_chars(self, realm: str) -> None:
+        if self._busy:
+            return
+        self._set_busy(True, "캐릭터 정보를 가져오는 중…")
+        run_async(lambda: importers.list_characters("", realm), lambda r: self._fill_list(r[1]), self._on_err)
+
+    def _fill_list(self, chars: list) -> None:
         self._set_busy(False)
-        self._account, chars = res
-        self.account.setText(self._account)
-        self.settings["account"] = self._account
         self.char_list.clear()
+        chars = list(chars or [])
         chars.sort(key=lambda c: (c.get("league", ""), -int(c.get("level", 0))))
         for c in chars:
             it = QListWidgetItem(f"  {c.get('name')}    Lv {c.get('level')}  ·  {c.get('class')}  ·  {c.get('league')}")
             it.setData(Qt.ItemDataRole.UserRole, c)
             self.char_list.addItem(it)
-        self.char_list.setCurrentRow(0)
-        self._set_status(f"캐릭터 {len(chars)}개. 가져올 캐릭터를 선택하세요.")
+        if chars:
+            self.char_list.setCurrentRow(0)
+            self._set_status(f"캐릭터 {len(chars)}개. 가져올 캐릭터를 더블클릭하세요.")
+        else:
+            self._set_status("이 계정에 PoE2 캐릭터가 없어요.")
 
     def _on_err(self, msg: str) -> None:
         self._set_busy(False)
@@ -262,19 +252,18 @@ class ImportDialog(FramelessDialog):
         if self.pages.currentIndex() == 0:
             it = self.char_list.currentItem()
             if it is None:
-                self._load_list() if not self.char_list.count() else self._set_status("캐릭터를 선택하세요.", True)
+                self._set_status("캐릭터를 더블클릭하세요.", True)
                 return
             c = it.data(Qt.ItemDataRole.UserRole)
-            realm = self.realm.currentData()
-            account = self._account or self.account.text().strip()
-            self._set_busy(True, f"{c['name']} 데이터 받는 중… (패시브 트리 · 장비 · 스킬)")
+            realm = getattr(self, "_realm", None) or self._oauth_params()[1]
+            self._set_busy(True, f"{c['name']} 받는 중… (트리 · 스킬 · 장비)")
 
             def done(js):
                 self.kind, self.payload, self.name = "json", js, c["name"]
-                self.source = {"type": "account", "realm": realm, "account": account, "character": c}
+                self.source = {"type": "account", "realm": realm, "account": c.get("name"), "character": c}
                 self.accept()
 
-            run_async(lambda: importers.fetch_character(account, realm, c), done, self._on_err)
+            run_async(lambda: importers.fetch_character("", realm, c), done, self._on_err)
         else:
             text = self.code.toPlainText()
             self._set_busy(True, "빌드 코드 확인 중…")

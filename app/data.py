@@ -75,6 +75,8 @@ class ModDB:
         # 에센스 · 베일 해제(준) · 화석 전용 옵션 (entry["src"] 로 구분)
         self.special: dict[str, list[dict]] = d.get("special", {})
         self.special_names: dict[str, str] = d.get("special_names", {})
+        self.special_names.setdefault("rune", "룬")
+        self.runes: dict[str, list[dict]] = self._load_runes()
         self._slot_by_id = {s["id"]: s for s in self.slots}
         self._by_key = {e["key"]: e for _slot, lst in self.all_lists() for e in lst}
         for _slot, lst in self.all_lists():
@@ -84,9 +86,30 @@ class ModDB:
                 names = " ".join(t.get("name", "") for t in e["tiers"]) if src else ""  # 에센스 이름으로도 검색
                 e["_hay"] = f"{e['ko']} {e['en']} {inf} {src} {names}".lower()
 
+    def _load_runes(self) -> dict[str, list[dict]]:
+        """data/runes_ko.json(PoB2 ModRunes 추출) → 슬롯별 룬 옵션 엔트리 (src='rune')."""
+        try:
+            rd = json.loads(resource_path("data/runes_ko.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        out: dict[str, list[dict]] = {}
+        for slot, lst in (rd.get("runes") or {}).items():
+            entries = []
+            for i, r in enumerate(lst):
+                entries.append({
+                    "key": f"rune:{slot}:{i}", "gen": "", "en": r["en"].replace("\n", " / "),
+                    "ko": r["ko"].replace("\n", " / "), "inf": "", "src": "rune", "crafted": False,
+                    "metric": "first", "rune_name": r["rune"],
+                    "tiers": [{"name": r["rune"], "text": r["en"], "lo": 0, "hi": 0, "t": 1, "lv": 0}]})
+            out[slot] = entries
+        return out
+
+    def rune_options(self, slot: str) -> list[dict]:
+        return self.runes.get(slot, [])
+
     def all_lists(self):
-        """(slot, 옵션 목록) 전부: 일반 · 제작 벤치 · 에센스 등."""
-        return (*self.mods.items(), *self.crafted.items(), *self.special.items())
+        """(slot, 옵션 목록) 전부: 일반 · 제작 벤치 · 에센스 · 룬 등."""
+        return (*self.mods.items(), *self.crafted.items(), *self.special.items(), *self.runes.items())
 
     @property
     def total(self) -> int:

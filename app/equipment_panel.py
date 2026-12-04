@@ -6,17 +6,54 @@ PoB Items 탭의 슬롯 드롭다운과 같은 동작: 빼기/다시 끼기/빌�
 from __future__ import annotations
 
 import html
+import re
 
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtWidgets import QCheckBox, QComboBox, QGridLayout, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QPushButton,
+                               QVBoxLayout, QWidget)
 
 import ko2en
 from overlay import SLOT_KO
 
 RARITY_COL = {"UNIQUE": "#d08a4a", "RARE": "#e8d77a", "MAGIC": "#8f9fff", "NORMAL": "#ddd5c6", "RELIC": "#82d68f"}
 RARITY_KO = {"UNIQUE": "고유", "RARE": "희귀", "MAGIC": "마법", "NORMAL": "일반", "RELIC": "유물"}
-KIND_KO = {"enchant": "인챈트", "scourge": "스커지", "implicit": "implicit", "explicit": "", "crucible": "도가니"}
+KIND_KO = {"enchant": "인챈트", "implicit": "고정", "explicit": "", "rune": "룬", "desecrated": "훼손",
+           "crafted": "제작", "fractured": "분열", "scourge": "스커지", "crucible": "도가니"}
 POS, NEG, DIM = "#7fc46a", "#e0644c", "#968b7a"
+_HANGUL = re.compile(r"[가-힣]")
+SLOT_W = 132          # 부위 이름 칸 너비 (줄마다 정렬)
+NAME_STRETCH = 5      # 아이템 이름 칸 비중
+IMPACT_STRETCH = 6    # '빼면 …' 변화 칸 비중
+
+
+def _gen_ko(src: str) -> str:
+    """아이템 생성 이름 → 한글: 이미 한글(Kakao)이면 그대로, 영문이면 이름 사전으로, 없으면 영문 그대로."""
+    if not src:
+        return ""
+    if _HANGUL.search(src):
+        return src
+    return ko2en.item_name_ko(src) or src
+
+
+def _uni_ko(src: str) -> str:
+    """유니크 표시 이름 → 한글 (레어/주얼 생성 이름도 같은 사전 경로)."""
+    return _gen_ko(src)
+
+
+def _reserve_two_lines(lab: QLabel) -> None:
+    """오른쪽 '빼면 …' 칸은 계산 중(한 줄)/결과(두 줄)로 높이가 달라져 왼쪽 목록이 들쭉날쭉해진다.
+    처음부터 두 줄 높이를 잡아 두어 다시 계산할 때 줄 간격이 흔들리지 않게 한다."""
+    lab.setMinimumHeight(lab.fontMetrics().height() * 2 + 4)
+    lab.setAlignment(Qt.AlignmentFlag.AlignTop)
+
+
+def _set_opt_color(cb, o: dict) -> None:
+    """드롭다운 항목마다 희귀도 색을 '그 항목에만' 입힌다 (콤보 전체 stylesheet 는 목록 전부를 한 색으로 물들임)."""
+    from PySide6.QtGui import QColor
+
+    col = RARITY_COL.get((o or {}).get("rarity"))
+    if col:
+        cb.setItemData(cb.count() - 1, QColor(col), Qt.ItemDataRole.ForegroundRole)
 
 
 def _fmt(v: float) -> str:
@@ -37,15 +74,49 @@ def slot_name(s: dict) -> str:
     return SLOT_KO.get(s["label"], s["label"])
 
 
+def _name_base(name: str, base_ko: str) -> str:
+    """'아이템명, 베이스명' 으로 (같거나 베이스가 없으면 하나만)."""
+    if name and base_ko and name != base_ko:
+        return f"{name}, {base_ko}"
+    return name or base_ko
+
+
+def disp_name(it: dict | None) -> str:
+    """슬롯 줄에 보일 이름: '생성 이름, 베이스명' (한글). 생성 이름이 없으면 베이스명만."""
+    if not it:
+        return "(비어 있음)"
+    nm = it.get("name") or ""
+    title = it.get("title") or ""
+    rarity = (it.get("rarity") or "").upper()
+    base = it.get("base") or ""
+    base_ko = ko2en.name_ko(base) or base
+    if rarity in ("UNIQUE", "RELIC"):
+        return _name_base(_gen_ko(title or nm), base_ko)
+    # 레어·마법 생성 이름 + 베이스. 한글(장비=Kakao) 또는 영문→이름 사전, 없으면 영문 그대로.
+    if rarity in ("RARE", "MAGIC") and title:
+        return _name_base(_gen_ko(title), base_ko)
+    return base_ko or nm
+
+
 def item_tooltip(it: dict | None, slot: str | None = None, affixes: bool = True) -> str:
     """slot = PoB 슬롯 이름 (접두/접미 판별용). affixes=False 면 접두/접미를 따지지 않음 (주얼 · 플라스크)."""
     if not it:
         return "비어 있음"
     import affix
 
-    col = RARITY_COL.get(it.get("rarity"), "#ddd5c6")
-    out = [f"<b style='color:{col}'>{html.escape(it.get('name') or '')}</b>"
-           f"<br><span style='color:{DIM}'>{RARITY_KO.get(it.get('rarity'), '')} · {html.escape(it.get('base') or '')}"
+    rarity = (it.get("rarity") or "").upper()
+    col = RARITY_COL.get(rarity, "#ddd5c6")
+    base_en = it.get("base") or ""
+    base = ko2en.name_ko(base_en) or base_en  # 영문 베이스 → 한글 (공식 API 는 영문만 줌)
+    title = it.get("title") or ""
+    if rarity in ("UNIQUE", "RELIC"):
+        name = _gen_ko(title or it.get("name") or "")
+    elif rarity in ("RARE", "MAGIC") and title:
+        name = _gen_ko(title)  # 생성 이름 — 한글(Kakao) 또는 영문→사전. 베이스는 아랫줄에 따로
+    else:
+        name = base  # 일반템 등 — 한글 베이스명
+    out = [f"<b style='color:{col}'>{html.escape(name)}</b>"
+           f"<br><span style='color:{DIM}'>{RARITY_KO.get(rarity, '')} · {html.escape(base)}"
            + (" · 타락" if it.get("corrupted") else "") + "</span>"]
     lines = it.get("lines") or []
     if affixes:
@@ -110,6 +181,16 @@ class EquipmentCard:
         self.info.setWordWrap(True)
         self.info.setTextFormat(Qt.TextFormat.RichText)
         top.addWidget(self.info, 1)
+        add_u = QPushButton("＋ 유니크")
+        add_u.setObjectName("Primary")
+        add_u.setToolTip("유니크를 검색해서 만들어 보고, 지금 장비의 아무 부위에나 꽂아 비교합니다 (원래 템은 되돌리기 가능)")
+        add_u.clicked.connect(lambda: self.open_add("unique"))
+        top.addWidget(add_u, 0, Qt.AlignmentFlag.AlignTop)
+        add_r = QPushButton("＋ 레어")
+        add_r.setObjectName("Primary")
+        add_r.setToolTip("종류·베이스를 고르고 접두/접미 옵션을 직접 만들어 보고, 지금 장비의 아무 부위에나 꽂아 비교합니다")
+        add_r.clicked.connect(lambda: self.open_add("rare"))
+        top.addWidget(add_r, 0, Qt.AlignmentFlag.AlignTop)
         clip = QPushButton("클립보드 아이템 비교")
         clip.setToolTip("게임/거래소에서 복사(Ctrl+C)해 둔 아이템을 지금 장비와 비교합니다 (한글·영문 모두).\n"
                         "게임에서 Ctrl+C 하면 자동으로도 뜹니다 (메뉴 '게임 Ctrl+C 감지').")
@@ -121,10 +202,15 @@ class EquipmentCard:
         top.addWidget(self.recalc_btn, 0, Qt.AlignmentFlag.AlignTop)
         host.addLayout(top)
         self.grid_host = QWidget()
-        self.grid = QGridLayout(self.grid_host)
-        self.grid.setContentsMargins(0, 0, 0, 0)
-        self.grid.setHorizontalSpacing(10)
-        self.grid.setVerticalSpacing(4)
+        self.grid_host.setObjectName("GearList")
+        # 줄마다 배경 틀: 번갈아 가는 줄무늬 + 마우스 올리면 그 줄 전체가 밝아져 '변경' 버튼이 어느 아이템 것인지 분명해짐
+        self.grid_host.setStyleSheet(
+            "#GearRow { border-radius: 6px; }"
+            "#GearRow[alt=\"true\"] { background: #1e1912; }"
+            "#GearRow:hover { background: #2c2417; }")
+        self.list_v = QVBoxLayout(self.grid_host)
+        self.list_v.setContentsMargins(0, 0, 0, 0)
+        self.list_v.setSpacing(2)
         host.addWidget(self.grid_host)
         self._timer = QTimer(singleShot=True, interval=350, timeout=lambda: self.refresh(full=False))
         self._auto = QTimer(singleShot=True, interval=1500, timeout=self._auto_impact)
@@ -272,31 +358,53 @@ class EquipmentCard:
         return (f"<span style='{style}'>빼면 &nbsp;" + " · ".join(cells)
                 + (("<br>" if cells else "") + f"<span style='font-size:9.5pt'>{mh}</span>" if mh else "") + "</span>")
 
-    def render(self) -> None:
-        while self.grid.count():
-            it = self.grid.takeAt(0)
+    def _clear_list(self) -> None:
+        while self.list_v.count():
+            it = self.list_v.takeAt(0)
             if it.widget():
                 it.widget().deleteLater()
+
+    def _section(self, title: str) -> None:
+        h = QLabel(title)
+        h.setObjectName("ConfigSub")
+        self.list_v.addWidget(h)
+
+    def _row_frame(self, alt: bool) -> tuple[QFrame, QHBoxLayout]:
+        """장비 한 줄: 줄무늬 배경 + 마우스 올리면 그 줄 전체가 밝아지는 틀."""
+        f = QFrame()
+        f.setObjectName("GearRow")
+        f.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        if alt:
+            f.setProperty("alt", "true")
+        h = QHBoxLayout(f)
+        h.setContentsMargins(8, 3, 8, 3)
+        h.setSpacing(10)
+        self.list_v.addWidget(f)
+        return f, h
+
+    def render(self) -> None:
+        self._clear_list()
         slots = (self.data or {}).get("slots") or []
         ready = self.client.state == "ready"
         n_jewel = sum(1 for s in slots if s["kind"] == "jewel" and s.get("item"))
         stale = " &nbsp;<span style='color:#e8b65a'>· 빌드가 바뀌어 기여도 다시 계산 중…</span>" if self.impact_stale else ""
         self.info.setText(
             f"체크 해제 = 빼고 계산 · 드롭다운 = 빌드 안의 다른 아이템 · 오른쪽 = <b>빼면</b> 바뀌는 양 · 변경 = 옵션 고치기"
-            f"<br><span style='color:{DIM}'>주얼 {n_jewel}개 · 이름에 마우스를 올리면 옵션 · "
+            f"<br><span style='color:{DIM}'>주얼 {n_jewel}개 · 줄에 마우스를 올리면 그 줄이 밝아져요 (변경 버튼은 그 줄 아이템 것) · "
             f"Ctrl+C 비교도 여기 상태 기준</span>{stale}")
-        row = self._render_flasks(ready)
+        self._render_flasks(ready)
         section = None
+        alt = False
         for s in slots:
             sec = "주얼" if s["kind"] == "jewel" else "장비"
             if sec != section:
                 section = sec
-                h = QLabel(f"{sec}")
-                h.setObjectName("ConfigSub")
-                self.grid.addWidget(h, row, 0, 1, 5)
-                row += 1
+                self._section(sec)
+                alt = False
             it = s.get("item")
             tip = item_tooltip(it, s["slot"], affixes=s["kind"] not in ("jewel", "abyss"))
+            _f, h = self._row_frame(alt)
+            alt = not alt
             chk = QCheckBox()
             chk.setChecked(bool(it))
             opts = s.get("options") or []
@@ -306,15 +414,17 @@ class EquipmentCard:
             chk.setEnabled(ready and not self.busy and (bool(it) or can_on))
             chk.setToolTip("체크 해제하면 이 장비를 빼고 계산합니다")
             chk.toggled.connect(lambda on, s=s: self._toggle(s, on))
-            self.grid.addWidget(chk, row, 0)
+            h.addWidget(chk, 0, Qt.AlignmentFlag.AlignVCenter)
             lab = QLabel(slot_name(s))
+            lab.setFixedWidth(SLOT_W)
             lab.setStyleSheet(f"color: {'#c8a96a' if it else DIM};")
-            self.grid.addWidget(lab, row, 1)
+            h.addWidget(lab, 0, Qt.AlignmentFlag.AlignVCenter)
             if len(opts) > 1 or (not it and opts):
                 cb = QComboBox()
                 cb.addItem("(비어 있음)", 0)
                 for o in opts:
-                    cb.addItem(o["name"], o["id"])
+                    cb.addItem(disp_name(o), o["id"])
+                    _set_opt_color(cb, o)
                 cb.setCurrentIndex(next((i + 1 for i, o in enumerate(opts) if it and o["id"] == it["id"]), 0))
                 cb.setToolTip(tip)
                 cb.setEnabled(ready and not self.busy)
@@ -322,27 +432,24 @@ class EquipmentCard:
                 cb.setMinimumWidth(180)
                 cb.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
                 cb.setMinimumContentsLength(16)
-                w = cb
+                w = cb  # 콤보엔 전체 색을 입히지 않음 (항목마다 색은 위에서) — 목록 전부가 한 색이 되는 버그 방지
             else:
-                w = QLabel(html.escape(it["name"]) if it else "(비어 있음)")
+                w = QLabel(html.escape(disp_name(it)))
                 w.setTextFormat(Qt.TextFormat.RichText)
+                w.setWordWrap(True)
                 w.setToolTip(tip)
-            if it:
-                w.setStyleSheet(f"color: {RARITY_COL.get(it.get('rarity'), '#ddd5c6')};")
-            else:
-                w.setStyleSheet(f"color: {DIM};")
-            self.grid.addWidget(w, row, 2)
+                w.setStyleSheet(f"color: {RARITY_COL.get(it.get('rarity'), '#ddd5c6') if it else DIM};")
+            h.addWidget(w, NAME_STRETCH)
             imp = QLabel(self._impact_html(s))
             imp.setTextFormat(Qt.TextFormat.RichText)
             imp.setWordWrap(True)
             imp.setToolTip(tip)
-            self.grid.addWidget(imp, row, 3)
-            self.grid.addWidget(self._make_btn(s["slot"], slot_name(s).lstrip("└ "), ready, bool(it)), row, 4)
-            row += 1
-        self.grid.setColumnStretch(2, 1)
-        self.grid.setColumnStretch(3, 1)
+            _reserve_two_lines(imp)
+            h.addWidget(imp, IMPACT_STRETCH)
+            h.addWidget(self._make_btn(s["slot"], slot_name(s).lstrip("└ "), ready, bool(it)),
+                        0, Qt.AlignmentFlag.AlignVCenter)
         if not slots:
-            self.grid.addWidget(QLabel("PoB 엔진에서 장비를 읽는 중…"), 0, 0, 1, 4)
+            self.list_v.addWidget(QLabel("PoB 엔진에서 장비를 읽는 중…"))
 
     def _key(self, s: dict) -> str:
         return f"{self.data_cid}|{s['slot']}"
@@ -366,38 +473,39 @@ class EquipmentCard:
         self.set_slot(s["slot"], item_id or 0, f"{name} 변경됨")
 
     # ------------------------------------------------------------ 플라스크 (맨 위)
-    def _render_flasks(self, ready: bool) -> int:
+    def _render_flasks(self, ready: bool) -> None:
         fl = (self.flasks or {}).get("flasks") or []
         if not fl:
-            return 0
-        h = QLabel("플라스크 · 호부  ·  체크 = 사용 중으로 계산 (PoB Items 탭의 활성 체크)")
-        h.setObjectName("ConfigSub")
-        self.grid.addWidget(h, 0, 0, 1, 5)
-        row = 1
+            return
+        self._section("플라스크 · 호부  ·  체크 = 사용 중으로 계산 (PoB Items 탭의 활성 체크)")
         base = (self.flasks or {}).get("base") or {}
         dk = "FullDPS" if base.get("FullDPS") else "CombinedDPS"
+        from overlay import flask_label
+        alt = False
         for f in fl:
             it = f.get("item")
             tip = item_tooltip(it, affixes=False)
+            _fr, h = self._row_frame(alt)
+            alt = not alt
             chk = QCheckBox()
             chk.setChecked(bool(f.get("active")))
             chk.setEnabled(ready and bool(it))
-            from overlay import flask_label
-
             chk.setToolTip("체크하면 이것을 사용 중인 상태로 계산합니다")
             chk.toggled.connect(lambda on, f=f: self.page._call(
                 "set_flask", {"slot": f["slot"], "active": on}, f"{flask_label(f['slot'])} {'사용' if on else '사용 안 함'}"))
-            self.grid.addWidget(chk, row, 0)
+            h.addWidget(chk, 0, Qt.AlignmentFlag.AlignVCenter)
             lab = QLabel(flask_label(f["slot"]))
+            lab.setFixedWidth(SLOT_W)
             lab.setStyleSheet(f"color: {'#c8a96a' if it else DIM};")
-            self.grid.addWidget(lab, row, 1)
+            h.addWidget(lab, 0, Qt.AlignmentFlag.AlignVCenter)
             opts = f.get("options") or []
             s = {"slot": f["slot"], "kind": "gear", "label": f["slot"], "item": it, "options": opts}
             if len(opts) > 1 or (not it and opts):
                 cb = QComboBox()
                 cb.addItem("(비어 있음)", 0)
                 for o in opts:
-                    cb.addItem(o["name"], o["id"])
+                    cb.addItem(disp_name(o), o["id"])
+                    _set_opt_color(cb, o)
                 cb.setCurrentIndex(next((i + 1 for i, o in enumerate(opts) if it and o["id"] == it["id"]), 0))
                 cb.setToolTip(tip)
                 cb.setEnabled(ready and not self.busy)
@@ -407,10 +515,10 @@ class EquipmentCard:
                 cb.setMinimumContentsLength(16)
                 w = cb
             else:
-                w = QLabel(html.escape(it["name"]) if it else "(비어 있음)")
+                w = QLabel(html.escape(disp_name(it)))
                 w.setToolTip(tip)
-            w.setStyleSheet(f"color: {RARITY_COL.get((it or {}).get('rarity'), DIM)};")
-            self.grid.addWidget(w, row, 2)
+                w.setStyleSheet(f"color: {RARITY_COL.get((it or {}).get('rarity'), DIM)};")
+            h.addWidget(w, NAME_STRETCH)
             txt = ""
             tg = f.get("toggled")
             if it and tg:
@@ -434,10 +542,10 @@ class EquipmentCard:
             imp = QLabel(txt)
             imp.setTextFormat(Qt.TextFormat.RichText)
             imp.setWordWrap(True)
-            self.grid.addWidget(imp, row, 3)
-            self.grid.addWidget(self._make_btn(f["slot"], flask_label(f["slot"]), ready, bool(it)), row, 4)
-            row += 1
-        return row
+            _reserve_two_lines(imp)
+            h.addWidget(imp, IMPACT_STRETCH)
+            h.addWidget(self._make_btn(f["slot"], flask_label(f["slot"]), ready, bool(it)),
+                        0, Qt.AlignmentFlag.AlignVCenter)
 
     def _make_btn(self, slot: str, label: str, ready: bool, has_item: bool) -> QPushButton:
         b = QPushButton("변경" if has_item else "넣기")
@@ -454,6 +562,14 @@ class EquipmentCard:
         if self.creator is None:
             self.creator = ItemCreator(self.page, self.page.window())
         self.creator.open_for(slot, label, edit=edit)
+
+    def open_add(self, path: str) -> None:
+        """＋ 유니크 / ＋ 레어: 부위를 안 정하고 만든 뒤, 들어갈 수 있는 부위를 골라 장비에 꽂는다."""
+        from item_creator import ItemCreator
+
+        if self.creator is None:
+            self.creator = ItemCreator(self.page, self.page.window())
+        self.creator.open_add(path)
 
     def open_draft(self, slot: str, label: str, draft: dict) -> None:
         """(베타 최적화 결과 등) 만들어 둔 아이템을 옵션 조정 창으로."""

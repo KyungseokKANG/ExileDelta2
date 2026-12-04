@@ -253,7 +253,10 @@ class Updater(QObject):
             if not dict_builder.CHANGED and not first:
                 return False
             d = json.loads((stage / "ko_en.json").read_text(encoding="utf-8"))
-            if len(d.get("stats") or []) < 10000 or len(d.get("bases") or {}) < 1000:
+            # 소스가 죽거나 포맷이 바뀌어 거의 빈 파일이 되는 것만 막는다 (정상 빌드 값: stats≈4.7천,
+            # bases≈5천, passive≈3.2만). 번역의 본체는 PobTools-zh 의 passive 라 그걸 기준으로 본다.
+            if (len(d.get("passive") or []) < 10000 or len(d.get("bases") or {}) < 1000
+                    or len(d.get("stats") or []) < 1500):
                 raise RuntimeError("새 번역 데이터가 비정상적으로 작음 — 적용 안 함")
             n = json.loads((stage / "names_ko.json").read_text(encoding="utf-8"))
             if len(n.get("names") or {}) < 500:

@@ -439,7 +439,9 @@ class TreeWindow(QWidget):
         byid = {n["id"]: n for n in nodes}
         for n in nodes:
             n["ko"] = translate_lines(n.get("sd") or [])
-            n["search"] = (n["name"] + "\n" + "\n".join(n.get("sd") or []) + "\n" + "\n".join(n["ko"])).lower()
+            n["name_ko"] = ko2en.node_name_ko(n.get("name") or "")  # 노드 이름 한글 (표시·검색용)
+            n["search"] = (n["name"] + "\n" + n["name_ko"] + "\n" + "\n".join(n.get("sd") or [])
+                           + "\n" + "\n".join(n["ko"])).lower()
         # 전직 영역 배경
         for n in nodes:
             if n.get("ascStart"):
@@ -502,7 +504,7 @@ class TreeWindow(QWidget):
             if n["t"] in ("Notable", "Keystone") or (n.get("asc") and n["t"] != "AscendClassStart" and n["sd"]):
                 if n["t"] == "Normal":
                     continue
-                lab = QGraphicsSimpleTextItem(n["name"])
+                lab = QGraphicsSimpleTextItem(n.get("name_ko") or n["name"])
                 lab.setFont(fk if n["t"] == "Keystone" else f)
                 lab.setBrush(QColor("#d8c79d") if n["t"] == "Keystone" else QColor("#b9ab8c"))
                 br = lab.boundingRect()
@@ -738,7 +740,7 @@ class TreeWindow(QWidget):
         kind = TYPE_KO.get(t, t)
         if n.get("asc"):
             kind = f"전직 ({n['asc']})" if t != "Notable" else f"전직 주요 패시브 ({n['asc']})"
-        parts = [f"<b style='color:#ead197; font-size:12pt'>{html.escape(n['name'])}</b>"
+        parts = [f"<b style='color:#ead197; font-size:12pt'>{html.escape(n.get('name_ko') or n['name'])}</b>"
                  f" &nbsp;<span style='color:{DIM}'>{kind}</span>"]
         lines = list(n["ko"])
         if t == "Mastery":
@@ -956,4 +958,4 @@ class TreeWindow(QWidget):
             self.view.scale(s, s)
             self.on_zoom()
         self.view.centerOn(n["x"], n["y"])
-        self.s_info.setText(f"{self.match_i + 1} / {len(self.matches)} — {n['name']}")
+        self.s_info.setText(f"{self.match_i + 1} / {len(self.matches)} — {n.get('name_ko') or n['name']}")

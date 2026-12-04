@@ -922,11 +922,13 @@ class CharacterPage(QWidget):
         save_settings(latest)
         if not ok:
             return
-        self._import_payload(dlg.kind, dlg.payload, dlg.name, dlg.source, None)
+        self._import_payload(dlg.kind, dlg.payload, dlg.name, dlg.source, None, base_xml=dlg.base_xml)
 
     def _import_payload(self, kind: str, payload: str, name: str, source: dict, existing_id: str | None,
-                        quiet: bool = False, after=None) -> None:
+                        quiet: bool = False, after=None, base_xml: str | None = None) -> None:
         cmd, args = ("load_character", {"json": payload}) if kind == "json" else ("load_xml", {"xml": payload})
+        if kind == "json" and base_xml:
+            args["prev_xml"] = base_xml  # PoE2: 사이트는 장비만 줌 → 이 빌드의 트리 · 스킬에 장비를 끼움
         # 바알 젬의 바알 쪽 스킬은 처음엔 꺼진 상태로 (사용자가 켜 둔 것만 켬)
         ec = next((x for x in self.store.chars if x["id"] == existing_id), None) if existing_id else None
         args["vaal_on"] = list((ec or {}).get("vaal_on") or [])

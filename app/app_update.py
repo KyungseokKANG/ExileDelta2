@@ -96,9 +96,9 @@ def latest() -> dict | None:
         z = Path(test).with_name(m["zip"])
         return {"version": m["version"], "zip_url": z.as_uri(), "sha256": m["sha256"],
                 "min_loader": int(m.get("min_loader", 1)), "notes": m.get("notes", ""), "page": ""}
-    r = requests.get(f"https://api.github.com/repos/{REPO}/releases/latest", headers=UA, timeout=15)
+    r = requests.get(f"https://api.github.com/repos/{REPO}/releases/latest", headers=UA, timeout=6)
     if r.status_code == 404:
-        return None
+        return None  # 저장소에 아직 릴리스가 없음 → 업데이트 확인은 건너뜀
     r.raise_for_status()
     rel = r.json()
     assets = {a["name"]: a["browser_download_url"] for a in rel.get("assets", [])}
@@ -324,7 +324,13 @@ class StartupUpdater:
                     inf["history"] = []
             return inf
 
-        run_async(job, self._got, self._fail)
+        def got(inf):
+            try:
+                self._got(inf)
+            except Exception as e:  # noqa: BLE001 - 여기서 멈추면 시작 점검이 끝나지 않음 → 실패로 넘어감
+                self._fail(f"{type(e).__name__}: {e}")
+
+        run_async(job, got, self._fail)
 
     def _info(self, title: str, text: str) -> None:
         from dialogs import info
@@ -340,10 +346,16 @@ class StartupUpdater:
     def _got(self, inf) -> None:
         from storage import load_settings, save_settings
 
+        if inf is None:  # 아직 릴리스가 하나도 없음 (먼저 처리: 아래 '건너뛰기' 비교가 None == None 으로 참이 돼 멈췄었음)
+            if self.manual:
+                self._info("프로그램 업데이트", f"아직 올라온 릴리스가 없습니다 (지금 v{VERSION}).")
+            self._final = ("ok", f"아직 올라온 릴리스가 없어요 — 건너뜀 (지금 v{VERSION})")
+            return self._done()
         what = decide(inf)
         s = load_settings()
         first = not s.get("app_update_seen")
-        if not first and not self.manual and s.get("app_update_skip") == (inf or {}).get("version"):
+        skip = s.get("app_update_skip")
+        if not first and not self.manual and skip and skip == inf.get("version"):
             what = "none"  # '이 버전 건너뛰기'
             self._final = ("ok", f"v{inf['version']} 은 건너뛰기로 해 둠 (지금 v{VERSION})")
         if what == "none":

@@ -106,6 +106,7 @@ class _Dict:
             elif en in RARITY.values() or en in FLAGS.values():
                 (RARITY if en in RARITY.values() else FLAGS).setdefault(ko, en)
         self.mod_tags: dict[str, list[str]] = d.get("mod_tags", {})
+        self.node_names: dict[str, str] = d.get("node_names", {})  # 패시브 노드 이름 영문 → 한글
         self.base_list = sorted(self.bases, key=len, reverse=True)
         self._stats = d["stats"]
         self._passive = d.get("passive", [])
@@ -173,10 +174,11 @@ def _dict() -> _Dict:
 
 def reload() -> None:
     """번역 사전이 자동 갱신된 뒤 다시 읽기."""
-    global _D, _NAME_REV
+    global _D, _NAME_REV, _RARE_NAMES
     with _LOCK:
         _D = None
     _NAME_REV = None
+    _RARE_NAMES = None
     _PASSIVE_CACHE.clear()
 
 
@@ -236,8 +238,23 @@ def joins(a: str, b: str, lang: str) -> bool:
     return _skeleton_line(s) in _en_skels()[1]
 
 
+_MARKUP_RE = re.compile(r"\[([^\[\]|]+)\|([^\[\]]+)\]|\[([^\[\]|]+)\]")
+
+
+def strip_markup(s: str) -> str:
+    """PoE2 공식 데이터의 '[Resistances|Fire Resistance]' · '[Spirit]' 키워드 표시 → 보이는 글자만."""
+    return _MARKUP_RE.sub(lambda m: m.group(2) or m.group(3), s)
+
+
+def node_name_ko(name: str) -> str:
+    """패시브 노드 이름 영문 → 한글 (없으면 영문 그대로). 트리 노드 제목 표시용."""
+    name = strip_markup(name or "")
+    return _dict().node_names.get(name, name)
+
+
 def en_to_ko(line: str) -> str | None:
     """영문 옵션 문장 → 한글 (옵션 추가 목록 표시용). 실패하면 None."""
+    line = strip_markup(line)
     d = _dict()
     if d._rev is None:
         d._rev = _build_index((en, ko) for ko, en in d._stats)
@@ -261,7 +278,8 @@ _PASSIVE_CACHE: dict[str, str] = {}
 
 
 def passive_ko(line: str) -> str:
-    """패시브 노드 효과 영문 → 한글 (트리 표시용). 실패하면 영문 그대로."""
+    """패시브 노드 효과 영문 → 한글 (트리 표시용). 실패하면 영문(마크업 뗀) 그대로."""
+    line = strip_markup(line)
     if line in _PASSIVE_CACHE:
         return _PASSIVE_CACHE[line]
     d = _dict()
@@ -296,12 +314,33 @@ def name_ko(en: str) -> str:
     return _NAME_REV.get(en, "")
 
 
+_RARE_NAMES: dict[str, str] | None = None
+
+
+def item_name_ko(en: str) -> str:
+    """영문 아이템 이름(레어·마법·주얼의 게임 생성 이름) → 한글. 베이스·유니크 먼저, 없으면
+    게임에서 뽑은 이름 사전(data/rare_names.json: 영↔한). 못 찾으면 빈 문자열."""
+    global _RARE_NAMES
+    if not en:
+        return ""
+    hit = name_ko(en)
+    if hit:
+        return hit
+    if _RARE_NAMES is None:
+        try:
+            _RARE_NAMES = json.loads(resource_path("data/rare_names.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            _RARE_NAMES = {}
+    return _RARE_NAMES.get(en.strip().lower(), "")
+
+
 _RANGE_RE = re.compile(r"\((-?[\d.]+)-(-?[\d.]+)\)")
 _NUM_RE = re.compile(r"-?\d+(?:\.\d+)?")
 
 
 def mod_ko(text: str) -> str:
     """영문 옵션(범위 '(24-28)' 포함, ' / ' 로 여러 줄) → 한글 '24~28'. 번역 못 하면 영문 그대로."""
+    text = strip_markup(text)
     out = []
     for part in text.split(" / "):
         lo = _RANGE_RE.sub(lambda m: m.group(1), part)

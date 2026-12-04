@@ -134,8 +134,11 @@ _JS = r"""
         token: localStorage.getItem('__POESESSION') || '', refresh_token: localStorage.getItem('__POEREFRESH')});
       const url = OP === 'list' ? '/internal-api/my-account/characters?realm=poe2&meta=latestCharacterId'
                                 : '/internal-api/my-account/character/' + encodeURIComponent(ARG) + '?realm=poe2';
-      const get = async (t) => { const h = {Accept: 'application/json'}; h['Authorization'] = 'Bearer ' + t;
-                                  return fetch(url, {headers: h}); };
+      // 사이트와 같은 형식: 'Authorization: DPoP <토큰>' + 쿠키 (Bearer 로 보내면 invalid_token)
+      const get = async (t) => { const h = {Accept: 'application/json', 'X-Requested-With': 'XMLHttpRequest',
+                                            'Accept-Language': 'en-US'};
+                                  h['Authorization'] = 'DPoP ' + t;
+                                  return fetch(url, {headers: h, credentials: 'include'}); };
       let r = window.__edTok ? await get(window.__edTok) : null;
       if (!r || r.status === 401) {
         let t = await upgrade();
@@ -148,7 +151,23 @@ _JS = r"""
         window.__edTok = t.token;
         r = await get(t.token);
       }
-      put({status: r.status, body: await r.text(), account: prof(), limits: r.headers.get('x-rate-limit-rules')});
+      let body = await r.text();
+      let used = '';
+      if (OP === 'character' && r.status === 200 && !/"passives"\s*:/.test(body)) {
+        // 기본 응답엔 장비만 옴 → 공통 'include' 옵션으로 패시브 · 스킬 · 주얼을 같이 요청 (되는 형식을 차례로 시도)
+        const base = '/internal-api/my-account/character/' + encodeURIComponent(ARG) + '?realm=poe2';
+        const tries = ['&include=passives,skills,jewels', '&include[]=passives&include[]=skills&include[]=jewels',
+                       '&include=passives&include=skills&include=jewels'];
+        for (const q of tries) {
+          const h = {Accept: 'application/json', 'X-Requested-With': 'XMLHttpRequest', 'Accept-Language': 'en-US'};
+          h['Authorization'] = 'DPoP ' + window.__edTok;
+          const r2 = await fetch(base + q, {headers: h, credentials: 'include'});
+          if (r2.status !== 200) continue;
+          const b2 = await r2.text();
+          if (/"passives"\s*:/.test(b2) || /"skills"\s*:/.test(b2)) { body = b2; used = q; break; }
+        }
+      }
+      put({status: r.status, body: body, include: used, account: prof(), limits: r.headers.get('x-rate-limit-rules')});
     } catch (e) { put({error: 'js', message: String(e)}); }
   })();
 })();
@@ -170,7 +189,7 @@ def _profile():
     p.setPersistentStoragePath(path)
     p.setCachePath(str(LOCAL / "web" / "cache"))
     p.setPersistentCookiesPolicy(QWebEngineProfile.PersistentCookiesPolicy.ForcePersistentCookies)
-    p.setHttpUserAgent(UA)  # 기본 UA 의 'QtWebEngine' 때문에 로그인 페이지가 막히지 않게
+    # UA 는 엔진 기본값 그대로 (다른 크롬 버전으로 바꾸면 실제 엔진과 안 맞아 Cloudflare 확인이 끝없이 반복됨)
     _PROFILE = p
     return p
 
@@ -301,6 +320,9 @@ def _api(site: str, op: str, arg: str = "") -> tuple[dict, str | None]:
     except ValueError as e:
         raise RuntimeError("서버 응답을 읽지 못했습니다.") from e
     _debug(f"{op}.json", body)
+    d = body.get("data") if isinstance(body, dict) else None
+    _debug(f"{op}_meta.json", {"include": res.get("include"), "status": st,
+                               "keys": list(d.keys()) if isinstance(d, dict) else None})
     return body, res.get("account")
 
 
@@ -335,6 +357,8 @@ def get_character(site: str, char_id: str) -> dict:
     data = body.get("data") or body.get("character") or body if isinstance(body, dict) else None
     if not isinstance(data, dict) or not data.get("name"):
         raise RuntimeError("캐릭터 정보 형식을 알 수 없습니다.")
+    # 사이트 내부 API 는 장비만 줌 (패시브 · 스킬 없음, include 옵션도 무시 — 2026-12-03 확인)
+    # → 엔진이 기존 빌드(PoB2 코드로 넣은 트리 · 스킬)에 장비 · 레벨만 바꿔 끼움 (headless es_update_equipment)
     return data
 
 

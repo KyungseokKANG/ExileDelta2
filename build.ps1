@@ -44,6 +44,11 @@ if ($RefreshData -or -not (Test-Path "$root\data\map_mods.json")) {
     python "$root\tools\build_map_mods.py"
     if ($LASTEXITCODE -ne 0) { throw 'map mods build failed' }
 }
+# 룬 옵션(PoB2 ModRunes 추출) — PoB2 설치돼 있어야 함. 없으면 건너뜀(기존 파일 유지).
+if ($RefreshData -or -not (Test-Path "$root\data\runes_ko.json")) {
+    python "$root\tools\build_runes.py"
+    if ($LASTEXITCODE -ne 0) { Write-Host "      (룬 데이터 건너뜀 — PoB2 미설치 등)" }
+}
 python "$root\tools\make_icon.py"
 if ($LASTEXITCODE -ne 0) { throw 'icon build failed' }
 

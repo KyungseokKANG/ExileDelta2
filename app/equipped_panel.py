@@ -44,12 +44,15 @@ def _name_html(name: str) -> str:
     try:
         import ko2en
 
+        import re as _re
+
         parts = [p.strip() for p in name.split(",")]
         base_ko = ko2en.name_ko(parts[-1]) if parts else ""
         if len(parts) == 1:  # 유니크 · 일반 · 마법
             return f"<span style='{gold}'>{html.escape(base_ko or name)}</span>"
         if base_ko:
-            title_ko = ko2en.name_ko(parts[0])  # 유니크면 이름도 한글로
+            # 레어·유니크 생성 이름: 이미 한글이면(Kakao 복원) 그대로, 영문이면 이름 사전으로
+            title_ko = parts[0] if _re.search(r"[가-힣]", parts[0]) else (ko2en.item_name_ko(parts[0]) or parts[0])
             if title_ko:
                 return f"<span style='{gold}'>{html.escape(title_ko)}</span> <span style='{gold}'>{html.escape(base_ko)}</span>"
             return (f"<span style='{gold}'>{html.escape(base_ko)}</span>"

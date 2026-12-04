@@ -124,11 +124,27 @@ def _ko_tables() -> tuple[dict[str, str], dict[str, str]]:
     return names, oils
 
 
+# PoE2 성유(정제된 감정)의 한글 감정 이름 (게임의 '액체 <감정>' 아이템 기준)
+EMOTION_KO = {"Greed": "탐욕", "Envy": "선망", "Guilt": "죄책감", "Paranoia": "집착", "Disgust": "혐오",
+              "Despair": "절망", "Fear": "두려움", "Suffering": "고통", "Isolation": "고립",
+              "Contempt": "경멸", "Ferocity": "흉포함", "Melancholy": "우울", "Ire": "진노"}
+
+
 def _oil_en(key: str) -> str:
     """PoE2: 'Paranoia' → 'Distilled Paranoia' (정제된 감정). PoE1: 'AmberOil' → 'Amber Oil'."""
     if " " not in key and not key.endswith("Oil"):
         return "Distilled " + key
     return re.sub(r"(?<=[a-z])(?=[A-Z])", " ", key)
+
+
+def _oil_ko(key: str, oils: dict[str, str]) -> str:
+    """성유 영문 이름 → 한글. 사전(bases)에 있으면 그걸로, PoE2 감정이면 '정제된 <감정>', 없으면 영문."""
+    en = _oil_en(key)
+    if en in oils:
+        return oils[en]
+    if key in EMOTION_KO:
+        return "정제된 " + EMOTION_KO[key]
+    return en
 
 
 def load(src: Path) -> list[Anoint]:
@@ -150,9 +166,9 @@ def load(src: Path) -> list[Anoint]:
         oe = [_oil_en(o) for o in n["recipe"]]
         stats = [s for s in n.get("stats") or [] if s.strip()]
         out.append(Anoint(
-            en=n["name"], ko=names.get(n["name"], n["name"]),
+            en=n["name"], ko=names.get(n["name"]) or ko2en.node_name_ko(n["name"]) or n["name"],
             stats_en=stats, stats_ko=[ko2en.passive_ko(s) for s in stats],
-            oils_en=oe, oils_ko=[oils.get(o, o) for o in oe], blighted=bool(n.get("blighted"))))
+            oils_en=oe, oils_ko=[_oil_ko(o, oils) for o in n["recipe"]], blighted=bool(n.get("blighted"))))
     out.sort(key=lambda a: a.ko)
     _cache[key] = out
     return out

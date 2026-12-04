@@ -175,7 +175,16 @@ class PobEngine:
 
     # ---- 아이템 만들기 ----
     def item_catalog(self, slot: str) -> dict:
-        return _to_py(self.g.es_item_catalog(slot.encode("utf-8")))
+        return _to_py(self.g.es_item_catalog((slot or "").encode("utf-8")))
+
+    def draft_slots(self) -> dict:
+        return _to_py(self.g.es_draft_slots())
+
+    def draft_add(self) -> dict:
+        return _to_py(self.g.es_draft_add())
+
+    def draft_specials(self) -> dict:
+        return _to_py(self.g.es_draft_specials())
 
     def draft_new(self, spec: dict) -> dict:
         import json

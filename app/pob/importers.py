@@ -12,7 +12,7 @@ import requests
 UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) ExileDelta2/1.0",
       "Cache-Control": "no-cache", "Pragma": "no-cache"}
 HOST = "https://www.pathofexile.com/"
-# PoE2 계정 가져오기는 공식 사이트 로그인 (app/poe2_account.py). 값 = poe2_account.SITES 키
+# PoE2 계정 가져오기는 공식 OAuth 로그인 (app/poe2_oauth.py). 값 = poe2_oauth.OAUTH 키
 REALMS = [("카카오게임즈", "kakao"), ("GGG", "poe2")]
 
 
@@ -108,12 +108,12 @@ POE2_NO_PUBLIC_API = (
 
 
 def _poe2(fn, *a):
-    """PoE2 계정 연결(poe2_account: 앱 안 로그인) 호출 — 오류를 가져오기 오류로 바꿈."""
-    import poe2_account
+    """PoE2 OAuth 호출 — 오류를 가져오기 오류로 바꿈 (로그인 필요 메시지는 그대로)."""
+    import poe2_oauth
 
     try:
         return fn(*a)
-    except poe2_account.LoginRequired as e:
+    except poe2_oauth.LoginRequired as e:
         raise ImportError_(str(e)) from e
     except ImportError_:
         raise
@@ -121,9 +121,84 @@ def _poe2(fn, *a):
         raise ImportError_(str(e) or type(e).__name__) from e
 
 
+_MOD_KEYS = ("implicitMods", "explicitMods", "craftedMods", "enchantMods", "fracturedMods", "runeMods",
+             "desecratedMods", "mutatedMods", "utilityMods", "veiledMods", "crucibleMods", "scourgeMods")
+_REQ_KO = {"레벨": "Level", "힘": "Str", "민첩": "Dex", "지능": "Int"}
+_HANGUL = re.compile(r"[가-힣]")
+
+
+def _poe2_text(s) -> str:
+    """사이트 문장: {"description": …} 객체 / '[EnergyShield|에너지 보호막]' 키워드 표시 → 보이는 글자만."""
+    from dict_builder import clean_markup
+
+    if isinstance(s, dict):
+        s = s.get("description") or s.get("text") or ""
+    return clean_markup(str(s or "")).replace("\n", " ").strip() if s else ""
+
+
+def _poe2_mod(line: str) -> str:
+    """한글 옵션 줄 → 영문 (못 옮기면 그대로 — PoB 는 모르는 줄은 무시). '결속됨: …' 은 'Bonded: …'."""
+    if not _HANGUL.search(line):
+        return line
+    import ko2en
+
+    pre = ""
+    m = re.match(r"^(결속됨|Bonded)\s*:\s*(.+)$", line)
+    if m:
+        pre, line = "Bonded: ", m.group(2)
+    en = ko2en.translate_mod(line)
+    return pre + (en or line)
+
+
+def _poe2_item(it: dict) -> dict:
+    """사이트(카카오 · 내부 API) 아이템 → PoB2 ImportItem 이 읽는 OAuth API 형태 (영문 문자열)."""
+    import ko2en
+
+    ko2en._dict()  # 머리글 사전(PROPS) 합치기
+    it = dict(it)
+    ko = bool(_HANGUL.search(str(it.get("typeLine", "")) + str(it.get("baseType", ""))))
+    for k in _MOD_KEYS:
+        if isinstance(it.get(k), list):
+            lines = [_poe2_text(x) for x in it[k]]
+            it[k] = [_poe2_mod(x) if ko else x for x in lines if x]
+    for k in ("properties", "requirements", "additionalProperties"):
+        if isinstance(it.get(k), list):
+            out = []
+            for p in it[k]:
+                p = dict(p) if isinstance(p, dict) else {"name": str(p)}
+                nm = _poe2_text(p.get("name"))
+                if ko:
+                    nm = _REQ_KO.get(nm) or ko2en.PROPS.get(nm) or nm
+                p["name"] = nm
+                out.append(p)
+            it[k] = out
+    if ko:
+        for k in ("typeLine", "baseType"):
+            if it.get(k):
+                t = _poe2_text(it[k])
+                it[k] = ko2en.translate_base(t) or t
+        if it.get("name"):
+            nm = _poe2_text(it["name"])
+            # 게임이 준 원본 한글 이름을 따로 보관 → headless 가 가져오기 직후 표시용으로 되살린다.
+            # (PoB 의 sanitiseText 가 비영문을 '???' 로 깨뜨리고, 유니크는 아래서 영문명으로 바뀌므로)
+            if _HANGUL.search(nm):
+                it["koName"] = nm
+            if it.get("frameType") == 3:
+                it["name"] = ko2en.translate_unique(nm)  # 유니크는 영문이어야 PoB 가 식별
+            else:
+                it["name"] = nm
+    if isinstance(it.get("socketedItems"), list):
+        it["socketedItems"] = [_poe2_item(x) for x in it["socketedItems"] if isinstance(x, dict)]
+    return it
+
+
 def _poe2_json(char: dict, data: dict) -> str:
     """사이트 캐릭터 정보 → PoB2 ImportTab 이 읽는 형태 {"character": …} (OAuth API 와 같은 모양)."""
     d = dict(data)
+    if isinstance(d.get("equipment"), list):
+        d["equipment"] = [_poe2_item(x) for x in d["equipment"] if isinstance(x, dict)]
+    if isinstance(d.get("jewels"), list):
+        d["jewels"] = [_poe2_item(x) for x in d["jewels"] if isinstance(x, dict)]
     for k in ("name", "class", "level", "league"):
         d.setdefault(k, char.get(k))
     d.setdefault("equipment", [])
@@ -135,11 +210,11 @@ def _poe2_json(char: dict, data: dict) -> str:
 
 def list_characters(account: str, realm: str = "poe2") -> tuple[str, list[dict]]:
     """(정확한 계정명, 캐릭터 목록)."""
-    import poe2_account
+    import poe2_oauth
 
-    if realm in poe2_account.SITES:
-        # character-window 는 realm=poe2 를 무시하고 PoE1 캐릭터를 줌 (2026-12-03 확인) → 공식 사이트 로그인으로
-        acc, chars = _poe2(poe2_account.list_characters, realm)
+    if realm in poe2_oauth.OAUTH:
+        # PoE2 는 공식 OAuth API(api.pathofexile.com/character/poe2)로 — 트리 · 스킬 · 장비 전부 줌
+        acc, chars = _poe2(poe2_oauth.api_list, realm)
         if not chars:
             raise ImportError_("이 계정에는 PoE2 캐릭터가 없습니다.")
         return acc or account, chars
@@ -164,14 +239,48 @@ def list_characters(account: str, realm: str = "poe2") -> tuple[str, list[dict]]
 _PASSIVES: dict[tuple, tuple[float, object, object]] = {}  # (계정, 캐릭터) → (받은 시각, 레벨, 패시브)
 PASSIVE_EVERY = 10 * 60
 
+# 공식 OAuth API 는 영문만 준다. 아이템의 한글 생성 이름(예: '종말의 연막')은 카카오/GGG 사이트
+# 내부 API(웹 로그인 세션, poe2_account)에서만 오므로, 거기서 장비 이름만 받아 덮어씌운다.
+_KO_NAMES: dict[tuple, tuple[float, dict]] = {}  # (realm, 캐릭터) → (받은 시각, {inventoryId: 한글이름})
+KO_NAMES_EVERY = 10 * 60
+
+
+def _ko_gear_names(realm: str, name: str) -> dict:
+    """카카오 사이트 내부 API(웹 세션)로 장비의 한글 이름을 {inventoryId: 한글이름} 으로. 실패하면 {}.
+    GUI 프로세스의 백그라운드 스레드에서만 동작 (poe2_account 브리지가 GUI 스레드에 있음)."""
+    import time
+
+    key = (realm, name.lower())
+    hit = _KO_NAMES.get(key)
+    if hit and time.time() - hit[0] < KO_NAMES_EVERY:
+        return hit[1]
+    try:
+        import poe2_account
+        from dict_builder import clean_markup
+
+        site = "poe2" if realm == "poe2" else "kakao"
+        _, kchars = poe2_account.list_characters(site)
+        kc = next((x for x in kchars if str(x.get("name", "")).lower() == name.lower()), None)
+        out: dict = {}
+        if kc and kc.get("id"):
+            kdata = poe2_account.get_character(site, str(kc["id"]))
+            for it in kdata.get("equipment") or []:
+                inv, nm = it.get("inventoryId"), it.get("name")
+                if inv and isinstance(nm, str) and _HANGUL.search(nm):
+                    out[inv] = clean_markup(nm).strip()
+    except Exception:  # noqa: BLE001 - 세션 없음 · 브라우저 엔진 없음 · 네트워크 등 → 한글 이름만 생략
+        return hit[1] if hit else {}
+    _KO_NAMES[key] = (time.time(), out)
+    return out
+
 
 def refetch_character(account: str, realm: str, char: dict, auto: bool = False) -> tuple[dict, str]:
     """다시 가져오기: 캐릭터 목록을 새로 받아 현재 레벨·직업·리그로 갱신한 뒤 전체 데이터를 받는다.
     auto=True (1분 자동 갱신): 계정 이름은 저장된 것 그대로(프로필 페이지 요청 생략), 패시브는 레벨이 그대로면
     10분에 한 번만 → 캐릭터 요청이 2시간 한도(180회) 안에 들어감."""
-    import poe2_account
+    import poe2_oauth
 
-    if realm in poe2_account.SITES:
+    if realm in poe2_oauth.OAUTH:
         acc, chars = list_characters(account, realm)
         cur = next((x for x in chars if x.get("id") and x.get("id") == char.get("id")), None) \
             or next((x for x in chars if str(x.get("name", "")).lower() == char["name"].lower()), None)
@@ -197,12 +306,18 @@ def fetch_character(account: str, realm: str, char: dict, reuse_passives: bool =
     """PoB 의 계정 가져오기와 같은 형태(OAuth 응답 형태)의 JSON 문자열을 만든다."""
     import time
 
-    import poe2_account
+    import poe2_oauth
 
-    if realm in poe2_account.SITES:
-        if not char.get("id"):
-            raise ImportError_("캐릭터 정보가 오래된 형식입니다. 가져오기 창에서 다시 등록해 주세요.")
-        return _poe2_json(char, _poe2(poe2_account.get_character, realm, char["id"]))
+    if realm in poe2_oauth.OAUTH:
+        # 공식 OAuth API 는 트리 · 스킬 · 장비를 전부 줌 → 그대로 PoB2 엔진으로 (단, 영문)
+        data = _poe2(poe2_oauth.api_character, realm, char["name"])
+        ko = _ko_gear_names(realm, char["name"])  # 사이트 내부 API 에서 장비 한글 이름
+        if ko and isinstance(data.get("equipment"), list):
+            for it in data["equipment"]:
+                nm = isinstance(it, dict) and ko.get(it.get("inventoryId"))
+                if nm:
+                    it["koName"] = nm  # _poe2_item 이 보존, headless esRestoreItemNames 가 되살림
+        return _poe2_json(char, data)
 
     name = quote(char["name"])
     acc = quote(account)

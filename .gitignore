@@ -16,3 +16,9 @@ tools/.cache/
 *.log
 .DS_Store
 Thumbs.db
+
+# 로컬 전용: OAuth authorize URL (개인 설정, 배포/커밋 금지)
+oauth.txt
+
+# 런타임 마커 (app_update.mark_ok 가 개발 모드에서 프로젝트 루트에 남김)
+.ok

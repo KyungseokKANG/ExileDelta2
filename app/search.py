@@ -24,8 +24,8 @@ from data import tier_range_text
 from dialogs import DragHeader, FramelessDialog, SearchEdit
 
 
-SRC_BADGE = {"essence": "에센스", "veiled": "베일", "delve": "화석"}
-SRC_COLOR = {"essence": "#e9a6ff", "veiled": "#9fe0c0", "delve": "#e0b27a"}
+SRC_BADGE = {"essence": "에센스", "veiled": "베일", "delve": "화석", "desecrated": "훼손", "rune": "룬"}
+SRC_COLOR = {"essence": "#e9a6ff", "veiled": "#9fe0c0", "delve": "#e0b27a", "rune": "#c8a96a"}
 
 
 def gen_badge(entry: dict) -> QLabel:
@@ -43,7 +43,8 @@ class ResultRow(QWidget):
         h = QHBoxLayout(self)
         h.setContentsMargins(10, 6, 12, 6)
         h.setSpacing(8)
-        h.addWidget(gen_badge(entry))
+        if entry["gen"] in ("prefix", "suffix"):
+            h.addWidget(gen_badge(entry))
         if entry.get("crafted"):
             c = QLabel("제작")
             c.setObjectName("BadgeInf")
@@ -66,7 +67,10 @@ class ResultRow(QWidget):
             a = QLabel("추가됨")
             a.setObjectName("AddedTag")
             h.addWidget(a)
-        r = QLabel(f"T1 {tier_range_text(entry['tiers'][0], entry)}  ·  {len(entry['tiers'])}단계")
+        if entry.get("src") == "rune":
+            r = QLabel(entry.get("rune_name", ""))  # 룬은 티어가 없음 → 룬 이름 표시
+        else:
+            r = QLabel(f"T1 {tier_range_text(entry['tiers'][0], entry)}  ·  {len(entry['tiers'])}단계")
         r.setObjectName("ResRange")
         h.addWidget(r)
 
@@ -81,7 +85,8 @@ class SearchDialog(FramelessDialog):
         self.selected_entry: dict | None = None
         self._cur_entry: dict | None = None
         # with_craft: 아이템 편집(옵션 직접 넣기) — 제작 벤치 · 에센스 · 베일(준) · 화석 옵션까지
-        self.entries = db.options(slot) + (db.craft_options(slot) + db.special_options(slot) if with_craft else [])
+        self.entries = db.options(slot) + (db.craft_options(slot) + db.rune_options(slot)
+                                           + db.special_options(slot) if with_craft else [])
         self.resize(980, 640)
 
         v = QVBoxLayout(self.frame)
@@ -123,11 +128,14 @@ class SearchDialog(FramelessDialog):
         chips = QHBoxLayout()
         chips.setSpacing(6)
         self.chip_group = QButtonGroup(self)
-        self.modes = ["all", "prefix", "suffix", "inf"]
-        labels = ["전체", "접두", "접미", "영향력"]
+        self.modes = ["all", "prefix", "suffix"]  # PoE2 는 영향력(총주교·세계포식자) 개념이 없음
+        labels = ["전체", "접두", "접미"]
         if with_craft:
             self.modes.append("craft")
             labels.append("제작 벤치")
+            if any(e.get("src") == "rune" for e in self.entries):
+                self.modes.append("rune")
+                labels.append("룬")
             for src in ("essence", "veiled", "delve"):
                 if any(e.get("src") == src for e in self.entries):
                     self.modes.append(src)
@@ -228,11 +236,9 @@ class SearchDialog(FramelessDialog):
         for i, e in enumerate(self.entries):
             ok = all(w in e["_hay"] for w in words)
             if mode == "prefix":
-                ok = ok and e["gen"] == "prefix" and not e["inf"]
+                ok = ok and e["gen"] == "prefix"
             elif mode == "suffix":
-                ok = ok and e["gen"] == "suffix" and not e["inf"]
-            elif mode == "inf":
-                ok = ok and bool(e["inf"])
+                ok = ok and e["gen"] == "suffix"
             elif mode == "craft":
                 ok = ok and bool(e.get("crafted"))
             elif mode != "all":
@@ -268,11 +274,15 @@ class SearchDialog(FramelessDialog):
         prefix = self.db.influence_name(e["inf"]) + " · " if e["inf"] else ""
         self.d_title.setText(e["ko"])
         avg = "  ·  평균값 (최소+최대)÷2 로 비교" if e["metric"] == "avg2" else ""
-        if e.get("crafted"):
-            prefix = "제작 벤치 · "
-        elif e.get("src"):
-            prefix = self.db.special_names.get(e["src"], e["src"]) + " · "
-        self.d_en.setText(f"{prefix}{'접두' if e['gen'] == 'prefix' else '접미'}  ·  {e['en']}{avg}")
+        if e.get("src") == "rune":
+            self.d_en.setText(f"룬  ·  {e.get('rune_name', '')}")
+        else:
+            if e.get("crafted"):
+                prefix = "제작 벤치 · "
+            elif e.get("src"):
+                prefix = self.db.special_names.get(e["src"], e["src"]) + " · "
+            gen_txt = "접두" if e["gen"] == "prefix" else "접미"
+            self.d_en.setText(f"{prefix}{gen_txt}  ·  {e['en']}{avg}")
         self.table.setRowCount(len(e["tiers"]))
         for r, t in enumerate(e["tiers"]):
             second = t["name"]

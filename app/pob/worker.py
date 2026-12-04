@@ -116,13 +116,26 @@ def run(port: int, log_path: Path) -> int:
                     raise RuntimeError(r["error"])
                 result = {"summary": engine.summary(), "xml": engine.save_xml()}
             elif cmd == "item_catalog":
-                result = engine.item_catalog(args["slot"])
+                result = engine.item_catalog(args.get("slot") or "")
+            elif cmd == "draft_slots":
+                result = engine.draft_slots()
+                if result.get("error"):
+                    raise RuntimeError(result["error"])
+            elif cmd == "draft_specials":
+                result = engine.draft_specials()
+                if result.get("error"):
+                    raise RuntimeError(result["error"])
             elif cmd in ("draft_new", "draft_edit"):
                 result = (engine.draft_new if cmd == "draft_new" else engine.draft_edit)(args.get("spec") or {})
                 if result.get("error"):
                     raise RuntimeError(result["error"])
             elif cmd in ("draft_equip", "draft_replace"):
                 r = (engine.draft_equip if cmd == "draft_equip" else engine.draft_replace)(args["slot"]) or {}
+                if r.get("error"):
+                    raise RuntimeError(r["error"])
+                result = {"summary": engine.summary(), "xml": engine.save_xml()}
+            elif cmd == "draft_add":
+                r = engine.draft_add() or {}
                 if r.get("error"):
                     raise RuntimeError(r["error"])
                 result = {"summary": engine.summary(), "xml": engine.save_xml()}
