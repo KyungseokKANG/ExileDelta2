@@ -109,3 +109,99 @@ def confirm(parent, title: str, text: str, ok_text: str = "확인", danger: bool
 
 def info(parent, title: str, text: str) -> None:
     MessageDialog(parent, title, text, "확인", None, False).exec()
+
+
+class LayerPopup(QWidget):
+    """창 안에 뜨는 레이어 팝업: 창 전체를 어둡게 덮고 가운데 카드로 안내.
+    Esc · ✕ · 확인 · 바깥 클릭으로 닫힘. 창 크기가 바뀌면 따라서 덮음."""
+
+    COLORS = {"ok": "#7fc46a", "warn": "#e8b65a", "error": "#e0644c"}
+
+    def __init__(self, host: QWidget):
+        super().__init__(host)
+        self.setObjectName("LayerDim")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.setStyleSheet(
+            "#LayerDim { background: rgba(0, 0, 0, 150); }"
+            "#LayerCard { background: #1f1a13; border: 1px solid #8a7046; border-radius: 10px; }"
+            "#LayerClose { background: transparent; border: none; color: #968b7a; font-size: 13pt; }"
+            "#LayerClose:hover { color: #e6dcc8; }")
+        outer = QVBoxLayout(self)
+        outer.addStretch(1)
+        row = QHBoxLayout()
+        row.addStretch(1)
+        self.card = QFrame()
+        self.card.setObjectName("LayerCard")
+        self.card.setMinimumWidth(440)
+        self.card.setMaximumWidth(680)
+        v = QVBoxLayout(self.card)
+        v.setContentsMargins(24, 16, 14, 18)
+        v.setSpacing(10)
+        top = QHBoxLayout()
+        self.title = QLabel()
+        self.title.setTextFormat(Qt.TextFormat.RichText)
+        self.title.setStyleSheet("font-size: 14pt; font-weight: bold;")
+        top.addWidget(self.title, 1)
+        x = QPushButton("✕")
+        x.setObjectName("LayerClose")
+        x.setFixedSize(32, 32)
+        x.setToolTip("닫기 (Esc)")
+        x.setCursor(Qt.CursorShape.PointingHandCursor)
+        x.clicked.connect(self.close_popup)
+        top.addWidget(x, 0, Qt.AlignmentFlag.AlignTop)
+        v.addLayout(top)
+        self.text = QLabel()
+        self.text.setTextFormat(Qt.TextFormat.RichText)
+        self.text.setWordWrap(True)
+        self.text.setStyleSheet("font-size: 11pt; color: #e6dcc8; padding-right: 10px;")
+        v.addWidget(self.text)
+        b = QHBoxLayout()
+        b.addStretch(1)
+        self.ok = QPushButton("확인")
+        self.ok.setObjectName("Primary")
+        self.ok.setMinimumWidth(96)
+        self.ok.clicked.connect(self.close_popup)
+        b.addWidget(self.ok)
+        b.addSpacing(10)
+        v.addLayout(b)
+        row.addWidget(self.card)
+        row.addStretch(1)
+        outer.addLayout(row)
+        outer.addStretch(1)
+        host.installEventFilter(self)
+        self.hide()
+
+    def show_msg(self, title: str, text: str = "", kind: str = "ok") -> None:
+        import html as _html
+
+        icon = {"ok": "✔", "warn": "⚠", "error": "✖"}.get(kind, "")
+        col = self.COLORS.get(kind, "#c8a96a")
+        self.title.setText(f"<span style='color:{col}'>{icon} {_html.escape(title)}</span>")
+        self.text.setText(text)
+        self.text.setVisible(bool(text))
+        self.setGeometry(self.parentWidget().rect())
+        self.raise_()
+        self.show()
+        self.ok.setFocus()
+
+    def close_popup(self) -> None:
+        self.hide()
+
+    def keyPressEvent(self, e):
+        if e.key() in (Qt.Key.Key_Escape, Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            self.close_popup()
+            e.accept()
+            return
+        super().keyPressEvent(e)
+
+    def mousePressEvent(self, e):
+        if not self.card.geometry().contains(e.position().toPoint()):
+            self.close_popup()  # 카드 바깥(어두운 곳)을 누르면 닫힘
+        e.accept()
+
+    def eventFilter(self, obj, ev):
+        from PySide6.QtCore import QEvent
+
+        if obj is self.parentWidget() and ev.type() == QEvent.Type.Resize and self.isVisible():
+            self.setGeometry(obj.rect())
+        return False

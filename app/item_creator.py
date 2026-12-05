@@ -33,7 +33,7 @@ from PySide6.QtWidgets import (
 )
 
 import ko2en
-from dialogs import SearchEdit
+from dialogs import LayerPopup, SearchEdit
 from overlay import Overlay
 
 DIM = "#968b7a"
@@ -263,6 +263,7 @@ class ItemCreator(QWidget):
         self.range_labels: dict[tuple, QLabel] = {}
         self.row_state: dict[tuple, tuple] = {}  # (kind, idx) -> (묶음 key, modId, range) 줄마다 고른 옵션
         self.row_lines: dict[tuple, int] = {}
+        self.popup = LayerPopup(self)  # 완료·실패 안내 (창 안 레이어 팝업, Esc/✕ 로 닫힘)
 
     # ================================================================ 열기
     def open_for(self, slot: str, label: str, edit: bool = False) -> None:
@@ -286,6 +287,7 @@ class ItemCreator(QWidget):
         self.res_title.setText(f"<span style='color:#c8a96a; font-weight:bold'>장착 시 변화</span>"
                                f" <span style='color:{DIM}'>· {html.escape(label)} · 지금 장비 대비</span>")
         self.info = None
+        self.popup.close_popup()
         self._clear_body()
         self.title.setText("왼쪽에서 유니크 / 베이스 / 텍스트를 골라 시작하세요")
         self.result.setText("")
@@ -323,6 +325,7 @@ class ItemCreator(QWidget):
         self.res_title.setText(f"<span style='color:#c8a96a; font-weight:bold'>장착 시 변화</span>"
                                f" <span style='color:{DIM}'>· {html.escape(label)} · 지금 장비 대비</span>")
         self.info = None
+        self.popup.close_popup()
         self._clear_body()
         self.result.setText("")
         self.status.setText("불러오는 중…")
@@ -357,6 +360,7 @@ class ItemCreator(QWidget):
         self.res_title.setText("<span style='color:#c8a96a; font-weight:bold'>이 부위에 끼면</span>"
                                f" <span style='color:{DIM}'>· 미리보기일 뿐 자동 장착은 안 함 · 추가하면 드롭다운에 선택지로 떠요</span>")
         self.info = None
+        self.popup.close_popup()
         self._cand_slots = []
         self._clear_body()
         self.title.setText(f"왼쪽에서 {kind}를 골라 시작하세요")
@@ -498,7 +502,8 @@ class ItemCreator(QWidget):
         self.client.call("draft_new", {"spec": spec}, cb, self._err)
 
     def _err(self, m: str) -> None:
-        self.status.setText(f"실패: {m}")
+        self.status.setText("")
+        self.popup.show_msg("실패했어요", html.escape(str(m)), "error")
 
     # ================================================================ 편집
     def _edit(self, spec: dict, rebuild: bool) -> None:
@@ -1147,22 +1152,32 @@ class ItemCreator(QWidget):
             self.result.setText(f"<span style='color:#e0644c'>이 아이템은 {html.escape(self.slot_label)} 에 넣을 수 없습니다.</span>")
             self.equip_btn.setEnabled(False)
             return
+        from equipment_panel import disp_name
+
         replacing = ""
         eq = (self.page.equip.data or {}).get("slots") or []
         for s in eq + [{"slot": f["slot"], "item": f.get("item")} for f in (self.page.equip.flasks or {}).get("flasks") or []]:
             if s["slot"] == self.slot and s.get("item"):
-                replacing = s["item"]["name"]
+                replacing = disp_name(s["item"])  # 지금 그 자리 아이템 (한글 이름)
         fake = {"base_stats": r.get("base_stats") or {},
                 "slots": [{"slot": self.slot, "label": self.slot_label, "stats": r.get("stats") or {}, "replacing": replacing}]}
         self.result.setText(Overlay._pob_html(fake))
         self.equip_btn.setEnabled(True)
+
+    def _item_disp(self) -> str:
+        """지금 만든 아이템의 한글 표시 이름 (팝업 안내용)."""
+        from equipment_panel import disp_name
+
+        r = self.info or {}
+        return disp_name({"name": r.get("name"), "title": r.get("title"), "base": r.get("base"),
+                          "rarity": r.get("rarity")})
 
     def _equip(self) -> None:
         if not self.info:
             return
         c = self.page._cur()
         if c is None or c["id"] != self.cid:
-            self.status.setText("캐릭터가 바뀌었습니다. 창을 다시 열어 주세요.")
+            self.popup.show_msg("캐릭터가 바뀌었어요", "이 창을 닫고 다시 열어 주세요.", "warn")
             return
         self.equip_btn.setEnabled(False)
         self.status.setText("추가 중…" if self.add_mode else "장착 중…")
@@ -1180,14 +1195,26 @@ class ItemCreator(QWidget):
             tw = self.page._tree_win
             if tw is not None and tw.isVisible() and tw.cid == cid and self.slot.startswith("Jewel"):
                 tw.bind(c)
+            self.status.setText("")
+            name = html.escape(self._item_disp())
             if self.add_mode:
-                self.status.setText("장비 목록에 추가했어요 — 장비 칸 드롭다운에서 고르면 장착됩니다 (자동 장착 안 함)")
+                self.popup.show_msg("장비 목록에 추가했어요",
+                                    f"<b>{name}</b><br><br>장비 칸 드롭다운에서 고르면 그때 장착돼요."
+                                    f"<br><span style='color:{DIM}'>(자동으로 장착하지는 않아요)</span>")
+            elif self.edit_mode:
+                self.popup.show_msg("옵션 변경을 적용했어요",
+                                    f"<b>{html.escape(self.slot_label)}</b> · {name}<br><br>빌드에 저장됐어요.")
             else:
-                self.status.setText("적용했습니다 (빌드에 저장됨)" if self.edit_mode else
-                                    "장착했습니다 (빌드에 저장됨 · 장비 칸 드롭다운에서 예전 아이템으로 되돌릴 수 있음)")
+                self.popup.show_msg(f"{self.slot_label} 에 장착했어요",
+                                    f"<b>{name}</b><br><br>빌드에 저장됐어요."
+                                    f"<br><span style='color:{DIM}'>장비 칸 드롭다운에서 예전 아이템으로 되돌릴 수 있어요.</span>")
             self.equip_btn.setEnabled(True)
 
+        def fail(m):
+            self.equip_btn.setEnabled(True)
+            self._err(m)
+
         if self.add_mode:
-            self.client.call("draft_add", {}, ok, self._err)
+            self.client.call("draft_add", {}, ok, fail)
         else:
-            self.client.call("draft_replace" if self.edit_mode else "draft_equip", {"slot": self.slot}, ok, self._err)
+            self.client.call("draft_replace" if self.edit_mode else "draft_equip", {"slot": self.slot}, ok, fail)
