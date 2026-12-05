@@ -246,7 +246,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         # 브라우저엔 값(JSON) 대신 안내만 — 실제 값은 프로그램이 서버에서 읽어 씀
         ok = bool(params.get("code")) and not params.get("error")
         if ok:
-            title, note = "로그인 승인 완료", "이 창을 닫고 <b>Exile Delta 2</b> 로 돌아가 주세요.<br>프로그램이 캐릭터 정보를 가져오고 있어요."
+            title, note = "로그인 승인 완료", ("<b>Exile Delta 2</b> 가 캐릭터 정보를 가져오고 있어요.<br>"
+                                               "로그인 창은 <b>자동으로 닫히니</b> 닫지 말고 잠시만 기다려 주세요.")
         else:
             err = params.get("error") or "알 수 없는 오류"
             title, note = "로그인 실패", f"로그인이 취소되었거나 오류가 났어요. (<code>{err}</code>)<br>프로그램에서 다시 시도해 주세요."
@@ -259,7 +260,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             "h1{margin:0 0 12px;font-size:21px;color:#ead197}p{margin:0;line-height:1.7;color:#c8bca4;font-size:15px}"
             "code{color:#e0a66a}</style></head><body><div class='box'>"
             f"<h1>{title}</h1><p>{note}</p></div>"
-            "<script>setTimeout(function(){try{window.close()}catch(e){}},1500)</script></body></html>")
+            "</body></html>")
         body = html.encode("utf-8")
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -399,8 +400,8 @@ def oauth_dialog(client_id: str, site: str = "kakao", port: int = DEFAULT_PORT, 
     반환: {token, api_base, characters, params} (실패·취소면 None 또는 error 가 든 dict)."""
     import webbrowser
 
-    from PySide6.QtCore import QObject, Qt, QTimer, Signal
-    from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QProgressBar, QPushButton, QVBoxLayout
+    from PySide6.QtCore import QEvent, QObject, Qt, QTimer, Signal
+    from PySide6.QtWidgets import QDialog, QFrame, QHBoxLayout, QLabel, QProgressBar, QPushButton, QVBoxLayout, QWidget
 
     class _Bridge(QObject):
         got = Signal(dict)
@@ -534,8 +535,83 @@ def oauth_dialog(client_id: str, site: str = "kakao", port: int = DEFAULT_PORT, 
             return
         _orig_render(stage, data)
 
-    bridge.got.connect(_show)
-    bridge.step.connect(_render2)
+    # --- 승인 뒤 덮개: 창 전체를 가리고 '자동으로 닫힘 · 기다려 주세요' 안내 (사이트 화면이 바뀌어도 안 헷갈리게) ---
+    cover = QWidget(dlg)
+    cover.setObjectName("cover")
+    cover.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+    cover.setStyleSheet(
+        "#cover{background:rgba(18,15,11,235)}"
+        "#card{background:#1e1a13;border:1px solid #3a3122;border-radius:14px}"
+        "#ctitle{color:#ead197;font-size:19px;font-weight:bold}"
+        "#cmsg{color:#c8bca4;font-size:14px}"
+        "#cwarn{color:#e0a66a;font-size:13px}"
+        "QProgressBar{background:#2a241a;border:none;border-radius:3px}"
+        "QProgressBar::chunk{background:#c9a45c;border-radius:3px}")
+    cv = QVBoxLayout(cover)
+    cv.setContentsMargins(28, 28, 28, 28)
+    card = QFrame()
+    card.setObjectName("card")
+    card.setFixedWidth(400)
+    kv = QVBoxLayout(card)
+    kv.setContentsMargins(28, 26, 28, 26)
+    kv.setSpacing(14)
+    ctitle = QLabel("로그인 승인 완료")
+    ctitle.setObjectName("ctitle")
+    ctitle.setAlignment(Qt.AlignmentFlag.AlignCenter)
+    kv.addWidget(ctitle)
+    cbar = QProgressBar()
+    cbar.setRange(0, 0)
+    cbar.setTextVisible(False)
+    cbar.setFixedHeight(6)
+    kv.addWidget(cbar)
+    cmsg = QLabel("캐릭터 정보를 가져오는 중…")
+    cmsg.setObjectName("cmsg")
+    cmsg.setTextFormat(Qt.TextFormat.RichText)
+    cmsg.setAlignment(Qt.AlignmentFlag.AlignCenter)
+    cmsg.setWordWrap(True)
+    kv.addWidget(cmsg)
+    cwarn = QLabel("이 창은 <b>자동으로 닫혀요.</b><br>닫지 말고 잠시만 기다려 주세요.")
+    cwarn.setObjectName("cwarn")
+    cwarn.setAlignment(Qt.AlignmentFlag.AlignCenter)
+    cwarn.setTextFormat(Qt.TextFormat.RichText)
+    cwarn.setWordWrap(True)
+    kv.addWidget(cwarn)
+    cv.addStretch(1)
+    cv.addWidget(card, 0, Qt.AlignmentFlag.AlignHCenter)
+    cv.addStretch(1)
+    cover.hide()
+
+    class _Fit(QObject):  # 창 크기가 바뀌면 덮개도 같이
+        def eventFilter(self, obj, ev):  # noqa: N802
+            if ev.type() == QEvent.Type.Resize:
+                cover.setGeometry(dlg.rect())
+            return False
+
+    fit = _Fit(dlg)
+    dlg.installEventFilter(fit)
+
+    def _cover_show(text):
+        cmsg.setText(text)
+        cover.setGeometry(dlg.rect())
+        cover.show()
+        cover.raise_()
+
+    def _on_got(d):
+        p = d.get("params", {})
+        if p.get("code") and not p.get("error"):
+            _cover_show("캐릭터 정보를 가져오는 중…")
+        _show(d)
+
+    def _on_step(stage, data):
+        if stage == "chars":
+            n = len(data[1]) if isinstance(data, tuple) else 0
+            _cover_show(f"✓ 캐릭터 {n}개를 불러왔어요.<br>한글 이름 데이터를 준비하는 중…")
+        elif stage == "error":
+            cover.hide()  # 실패 안내 · 닫기 버튼이 보이게
+        _render2(stage, data)
+
+    bridge.got.connect(_on_got)
+    bridge.step.connect(_on_step)
     if view is None:
         webbrowser.open(url)
     else:
