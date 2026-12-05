@@ -166,16 +166,37 @@ def _api_base(site: str) -> str:
     return OAUTH[site]["api"]
 
 
-def api_list(site: str) -> tuple[str, list]:
-    """(계정 이름, 캐릭터 목록). GET {api}/character/poe2."""
-    import requests
+class RateLimited(RuntimeError):
+    """GGG API 요청 한도 초과 (429)."""
 
+
+def _api_get(site: str, url: str):
+    """공식 API GET — 401 이면 토큰 갱신 후 한 번 더. 응답의 요청 한도 헤더를 기록해 자동 갱신이 쉬게 함.
+    한도 쉬는 중이면 요청하지 않고, 429 면 RateLimited."""
+    import time
+
+    import requests
+    from pob import importers
+
+    left = importers.PAUSE_UNTIL - time.time()
+    if left > 0:
+        raise RateLimited(f"GGG 요청 한도 초과 — 약 {int(left // 60) + 1}분 뒤에 다시 시도해 주세요.")
     h = dict(_ua(), Authorization="Bearer " + access(site), Accept="application/json")
-    r = requests.get(_api_base(site) + "/character/poe2", headers=h, timeout=30)
+    r = requests.get(url, headers=h, timeout=30)
     if r.status_code == 401:
         _refresh(site)
         h["Authorization"] = "Bearer " + access(site)
-        r = requests.get(_api_base(site) + "/character/poe2", headers=h, timeout=30)
+        r = requests.get(url, headers=h, timeout=30)
+    importers._note_rate(r)
+    if r.status_code == 429:
+        left = max(60, importers.PAUSE_UNTIL - time.time())
+        raise RateLimited(f"GGG 요청 한도 초과 — 약 {int(left // 60) + 1}분 뒤에 다시 시도해 주세요.")
+    return r
+
+
+def api_list(site: str) -> tuple[str, list]:
+    """(계정 이름, 캐릭터 목록). GET {api}/character/poe2."""
+    r = _api_get(site, _api_base(site) + "/character/poe2")
     if r.status_code != 200:
         raise RuntimeError(f"캐릭터 목록 실패 ({r.status_code}): {r.text[:200]}")
     j = r.json()
@@ -187,16 +208,9 @@ def api_list(site: str) -> tuple[str, list]:
 
 def api_character(site: str, name: str) -> dict:
     """캐릭터 전체 (passives · skills · items · jewels). GET {api}/character/poe2/<name>."""
-    import requests
     import urllib.parse
 
-    h = dict(_ua(), Authorization="Bearer " + access(site), Accept="application/json")
-    url = _api_base(site) + "/character/poe2/" + urllib.parse.quote(name)
-    r = requests.get(url, headers=h, timeout=30)
-    if r.status_code == 401:
-        _refresh(site)
-        h["Authorization"] = "Bearer " + access(site)
-        r = requests.get(url, headers=h, timeout=30)
+    r = _api_get(site, _api_base(site) + "/character/poe2/" + urllib.parse.quote(name))
     if r.status_code != 200:
         raise RuntimeError(f"캐릭터 정보 실패 ({r.status_code}): {r.text[:200]}")
     j = r.json()

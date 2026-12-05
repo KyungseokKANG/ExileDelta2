@@ -217,6 +217,16 @@ function es_newobj(className, ...)
 	end
 	return new(className, ...)
 end
+
+-- 아이템 복제: 글(BuildRaw)로 다시 읽으면 PoB sanitiseText 가 한글 이름을 '?' 로 바꿈 → 원본 이름을 되살림
+function es_copy_item(src)
+	local c = es_newobj("Item", src:BuildRaw())
+	if type(src.title) == "string" and src.title:find("[\128-\255]") then
+		c.title = src.title
+		if type(src.name) == "string" and src.name:find("[\128-\255]") then c.name = src.name end
+	end
+	return c
+end
 mainObject.continuousIntegrationMode = false
 runCallback("OnInit")
 runCallback("OnFrame")
@@ -1946,11 +1956,11 @@ function es_draft_new(specJson)
 	if spec.from == "unique" then
 		local src = main.uniqueDB.list[spec.name]
 		if not src then return { error = "유니크를 찾을 수 없습니다" } end
-		item = es_newobj("Item", src:BuildRaw())
+		item = es_copy_item(src)
 	elseif spec.from == "rare" then
 		local src = main.rareDB.list[spec.name]
 		if not src then return { error = "템플릿을 찾을 수 없습니다" } end
-		item = es_newobj("Item", src:BuildRaw())
+		item = es_copy_item(src)
 	elseif spec.from == "base" then
 		local b = findBase(spec.base)
 		if not b then return { error = "베이스를 찾을 수 없습니다" } end
@@ -1959,7 +1969,7 @@ function es_draft_new(specJson)
 		local slot = build.itemsTab.slots[spec.slot]
 		local src = slot and build.itemsTab.items[slot.selItemId]
 		if not src then return { error = "장착된 아이템이 없습니다" } end
-		item = es_newobj("Item", src:BuildRaw())
+		item = es_copy_item(src)
 	else
 		item = es_newobj("Item", spec.raw or "")
 	end
@@ -2311,7 +2321,7 @@ function es_draft_replace(slotName)
 	local slot = itemsTab.slots[slotName]
 	local old = slot and itemsTab.items[slot.selItemId]
 	if not old then return es_draft_equip(slotName) end
-	local fresh = es_newobj("Item", item:BuildRaw())
+	local fresh = es_copy_item(item)
 	fresh.id = old.id
 	local before = slot.nodeId and allocIds()
 	itemsTab:AddItem(fresh, true)  -- 같은 id 면 교체 (클러스터 주얼이면 PoB 가 트리 다시 구성)
@@ -2330,7 +2340,7 @@ function es_draft_equip(slotName)
 	if not item then return { error = "no draft" } end
 	local itemsTab = build.itemsTab
 	if not itemsTab:IsItemValidForSlot(item, slotName) then return { error = "이 슬롯에 넣을 수 없는 아이템입니다" } end
-	local fresh = es_newobj("Item", item:BuildRaw())
+	local fresh = es_copy_item(item)
 	itemsTab:AddItem(fresh, true)
 	return es_set_slot(slotName, fresh.id)
 end
@@ -2340,7 +2350,7 @@ function es_draft_add()
 	local item = esDraft
 	if not item then return { error = "no draft" } end
 	local itemsTab = build.itemsTab
-	local fresh = es_newobj("Item", item:BuildRaw())
+	local fresh = es_copy_item(item)
 	itemsTab:AddItem(fresh, true)  -- noAutoEquip = true
 	itemsTab:PopulateSlots()
 	itemsTab:AddUndoState()
@@ -2565,7 +2575,7 @@ local function weaponInfo(item)
 		chaos_range = w.ChaosMin and { w.ChaosMin, w.ChaosMax } or nil }
 	if r.phys > 0 and r.quality < 20 and not r.locked then
 		local ok, q20 = pcall(function()
-			local c = es_newobj("Item", item:BuildRaw())
+			local c = es_copy_item(item)
 			c.quality = 20
 			c:BuildModList()
 			return c.weaponData and c.weaponData[1]
@@ -2745,7 +2755,7 @@ function es_slot_variant(slotName, spec, contrib, nodef)
 		local ref = explainPick(calcBase)
 		for k in pairs(res.defences) do
 			local ok, st = pcall(function()
-				local clone = es_newobj("Item", cur:BuildRaw())
+				local clone = es_copy_item(cur)
 				clone:BuildModList()
 				zeroDefs(clone, { [k] = true })
 				return explainPick(calcFunc({ repSlotName = slotName, repItem = clone }))
@@ -2786,7 +2796,7 @@ function es_slot_variant(slotName, spec, contrib, nodef)
 		for _, l in ipairs(res.lines) do l.d = by[l.list .. ":" .. l.idx] end
 	end
 	if any or anyDef then
-		local clone = es_newobj("Item", cur:BuildRaw())
+		local clone = es_copy_item(cur)
 		for _, listName in ipairs(VARIANT_LISTS) do
 			local t = clone[listName] or { }
 			for i = #t, 1, -1 do

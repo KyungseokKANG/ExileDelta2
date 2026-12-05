@@ -159,7 +159,10 @@ class ImportDialog(FramelessDialog):
         self.cancel_btn.setVisible(i == 1)
         self.ok_btn.setVisible(i == 1)
         if i == 0:
-            self._account_enter()
+            if self.char_list.count():  # 이미 받은 목록이 있으면 다시 요청하지 않음 (요청 한도 아낌)
+                self._set_status(f"캐릭터 {self.char_list.count()}개. 가져올 캐릭터를 더블클릭하세요.")
+            else:
+                self._account_enter()
 
     def _set_status(self, text: str, error: bool = False, big: bool = False) -> None:
         self.status.setText(text)
@@ -243,6 +246,8 @@ class ImportDialog(FramelessDialog):
 
     def _on_err(self, msg: str) -> None:
         self._set_busy(False)
+        if "한도" in msg or "429" in msg:
+            msg = msg.replace("\n", " ") + "\n(자동 갱신도 한도가 풀릴 때까지 쉬어요. 로그인은 그대로 유지돼요.)"
         self._set_status(msg, True)
 
     # ---- 가져오기 ----
