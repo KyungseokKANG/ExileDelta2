@@ -75,6 +75,63 @@ local function es_desugar_line(line)
 	if code and code ~= "" then rhs = code else comment = nil end
 	return ind .. lhs .. " = " .. lhs .. " " .. op .. " (" .. rhs .. ")" .. (comment and (" " .. comment) or "")
 end
+-- PoB2 0.24+ 는 한 줄 안에서도 씀 (if a then d += 1 elseif b then d -= 1 end)
+-- → then/else/elseif/do/end 로 조각내서 조각마다 위 변환 (줄 전체가 대입이면 위에서 이미 처리)
+local SPLIT_KW = { ["then"] = true, ["else"] = true, ["elseif"] = true, ["do"] = true, ["end"] = true }
+local function es_desugar_inline(line)
+	local whole = es_desugar_line(line)
+	if whole ~= line then return whole end
+	if not (line:find("[%+%-%*/%%%^]=") or line:find("..=", 1, true)) then return line end
+	local out, pos, segStart = {}, 1, 1
+	while true do
+		local s, e = line:find("[%a_][%w_]*", pos)
+		if not s then break end
+		if SPLIT_KW[line:sub(s, e)] then
+			out[#out + 1] = es_desugar_line(line:sub(segStart, s - 1)) .. (line:sub(segStart, s - 1):match("%s*$") or "")
+			out[#out + 1] = line:sub(s, e)
+			segStart = e + 1
+		end
+		pos = e + 1
+	end
+	out[#out + 1] = es_desugar_line(line:sub(segStart))
+	return table.concat(out)
+end
+-- PoB2 0.24+ 는 짧은 함수 |a, b| -> 식 도 씀 → function(a, b) return 식 end
+-- 식은 같은 깊이의 , ; 나 닫는 괄호, 줄 끝에서 끝남
+local CLOSE = { [")"] = true, ["]"] = true, ["}"] = true }
+local OPEN = { ["("] = true, ["["] = true, ["{"] = true }
+local function es_desugar_lambda(line)
+	for _ = 1, 10 do
+		local s, e, params = line:find("|([%w_,%s%.]*)|%s*%->%s*")
+		if not s then break end
+		local i, depth, len = e + 1, 0, #line
+		while i <= len do
+			local ch = line:sub(i, i)
+			if ch == "\"" or ch == "'" then
+				local j = i + 1
+				while j <= len and line:sub(j, j) ~= ch do
+					if line:sub(j, j) == "\\" then j = j + 1 end
+					j = j + 1
+				end
+				i = j
+			elseif line:sub(i, i + 1) == "--" then
+				break
+			elseif OPEN[ch] then depth = depth + 1
+			elseif CLOSE[ch] then
+				if depth == 0 then break end
+				depth = depth - 1
+			elseif (ch == "," or ch == ";") and depth == 0 then
+				break
+			end
+			i = i + 1
+		end
+		local expr = line:sub(e + 1, i - 1)
+		local trail = expr:match("%s*$")
+		expr = expr:sub(1, #expr - #trail)
+		line = line:sub(1, s - 1) .. "function(" .. params .. ") return " .. expr .. " end" .. trail .. line:sub(i)
+	end
+	return line
+end
 -- PoB 2.69+ 는 안전 탐색(a?.b, (x)?.:lower())도 씀 → es_sn / es_sm 호출로 바꿔서 읽음
 function es_sn(o, k)
 	if o == nil then return nil end
@@ -100,6 +157,10 @@ local function es_desugar_safe(line)
 		local k, o = obj(pre, body)
 		return k .. "es_sn(" .. o .. ", \"" .. f .. "\")"
 	end
+	local function index(pre, body, br)
+		local k, o = obj(pre, body)
+		return k .. "es_sn(" .. o .. ", " .. br:sub(2, -2) .. ")"
+	end
 	for _ = 1, 10 do
 		local before = line
 		-- 메서드 호출  X?.:m(...)
@@ -109,6 +170,10 @@ local function es_desugar_safe(line)
 		line = line:gsub("(%b())%?%.:([%a_][%w_]*)%(", function(b, m) return call("", b, m) end)
 		line = line:gsub("([%a_][%w_%.]*)%?%.:([%a_][%w_]*)%(%s*%)", function(o, m) return call(o, "", m, true) end)
 		line = line:gsub("([%a_][%w_%.]*)%?%.:([%a_][%w_]*)%(", function(o, m) return call(o, "", m) end)
+		-- 인덱스  X?.[k]  (PoB2 0.24+)
+		line = line:gsub("([%a_][%w_%.:]*)(%b())%?%.(%b[])", function(p, b, k) return index(p, b, k) end)
+		line = line:gsub("(%b())%?%.(%b[])", function(b, k) return index("", b, k) end)
+		line = line:gsub("([%a_][%w_%.]*)%?%.(%b[])", function(o, k) return index(o, "", k) end)
 		-- 필드  X?.f
 		line = line:gsub("([%a_][%w_%.:]*)(%b())%?%.([%a_][%w_]*)", field)
 		line = line:gsub("(%b())%?%.([%a_][%w_]*)", function(b, f) return field("", b, f) end)
@@ -117,9 +182,82 @@ local function es_desugar_safe(line)
 	end
 	return line
 end
+-- PoB2 0.24+ 는 반복문 안에서 continue 도 씀 → goto es_cN 으로 바꾸고 그 반복문 끝(end/until 바로 앞)에 ::es_cN:: 을 둠
+-- 문자열·주석은 건너뛰고 블록(function/if/do/for/while/repeat)을 세면서 파일 전체를 한 번 훑음 (줄 수는 그대로)
+local function es_desugar_continue(src)
+	if not src:find("%f[%w_]continue%f[^%w_]") then return src end
+	local out, stack, pos, last, n = {}, {}, 1, 1, 0
+	local pendingDo, len = false, #src
+	local function emit(upto) out[#out + 1] = src:sub(last, upto); last = upto + 1 end
+	while pos <= len do
+		local c = src:sub(pos, pos)
+		if c == "-" and src:sub(pos, pos + 1) == "--" then
+			local eq = src:match("^%[(=*)%[", pos + 2)
+			if eq then
+				local _, e = src:find("]" .. eq .. "]", pos, true)
+				pos = (e or len) + 1
+			else
+				local e = src:find("\n", pos, true)
+				pos = (e or len) + 1
+			end
+		elseif c == "\"" or c == "'" then
+			local i = pos + 1
+			while i <= len do
+				local ch = src:sub(i, i)
+				if ch == "\\" then i = i + 2
+				elseif ch == c or ch == "\n" then break
+				else i = i + 1 end
+			end
+			pos = i + 1
+		elseif c == "[" and src:match("^%[=*%[", pos) then
+			local eq = src:match("^%[(=*)%[", pos)
+			local _, e = src:find("]" .. eq .. "]", pos, true)
+			pos = (e or len) + 1
+		elseif c:match("[%a_]") then
+			local s, e = src:find("^[%a_][%w_]*", pos)
+			local w = src:sub(s, e)
+			local j = s - 1
+			while j > 0 and src:sub(j, j):match("%s") do j = j - 1 end
+			local prev = src:sub(j, j)
+			if prev == "." or prev == ":" or (j >= 4 and src:sub(j - 3, j) == "goto") then
+				-- 필드 이름(t.continue), 라벨(::continue::), 예전 방식 'goto continue' 는 그대로
+			elseif w == "function" then stack[#stack + 1] = { k = "f" }
+			elseif w == "if" then stack[#stack + 1] = { k = "b" }
+			elseif w == "for" or w == "while" then stack[#stack + 1] = { k = "L" }; pendingDo = true
+			elseif w == "do" then
+				if pendingDo then pendingDo = false else stack[#stack + 1] = { k = "b" } end
+			elseif w == "repeat" then stack[#stack + 1] = { k = "L" }
+			elseif w == "end" or w == "until" then
+				local top = table.remove(stack)
+				if top and top.label then
+					emit(s - 1)
+					out[#out + 1] = "::" .. top.label .. ":: "
+				end
+			elseif w == "continue" and not src:match("^%s*[=%(%.:%[]", e + 1) then
+				for i = #stack, 1, -1 do
+					local b = stack[i]
+					if b.k == "f" then break end
+					if b.k == "L" then
+						if not b.label then n = n + 1; b.label = "es_c" .. n end
+						emit(s - 1)
+						out[#out + 1] = "goto " .. b.label
+						last = e + 1
+						break
+					end
+				end
+			end
+			pos = e + 1
+		else
+			pos = pos + 1
+		end
+	end
+	emit(len)
+	return table.concat(out)
+end
 function es_loadfile(fileName)
 	local func, err = loadfile(fileName)
-	if func or not (tostring(err):find("expected near") or tostring(err):find("near '?'", 1, true)) then
+	if func or not (tostring(err):find("expected near") or tostring(err):find("near '?'", 1, true)
+			or tostring(err):find("unexpected symbol near")) then
 		return func, err
 	end
 	local f = io.open(fileName, "rb")
@@ -127,8 +265,8 @@ function es_loadfile(fileName)
 	local src = f:read("*a")
 	f:close()
 	local out = {}
-	for line in (src .. "\n"):gmatch("([^\n]*)\n") do out[#out + 1] = es_desugar_safe(es_desugar_line(line)) end
-	local func2, err2 = loadstring(table.concat(out, "\n"), "@" .. fileName)
+	for line in (src .. "\n"):gmatch("([^\n]*)\n") do out[#out + 1] = es_desugar_lambda(es_desugar_safe(es_desugar_inline(line))) end
+	local func2, err2 = loadstring(es_desugar_continue(table.concat(out, "\n")), "@" .. fileName)
 	if func2 then return func2 end
 	return nil, err2
 end
@@ -209,7 +347,9 @@ assert(es_loadfile("Launch.lua"))()
 function es_newobj(className, ...)
 	if ES_NEW_API == nil then
 		local probe = new("Item")
-		ES_NEW_API = getmetatable(probe) ~= common.classes["Item"]
+		-- PoB2 0.24 는 '아직 생성 안 됨' 메타를 꺼서 메타테이블이 클래스와 같음 → 새 방식이 만드는 _unconstructedMeta 로도 판별
+		local cls = common.classes["Item"]
+		ES_NEW_API = getmetatable(probe) ~= cls or rawget(cls, "_unconstructedMeta") ~= nil
 	end
 	if ES_NEW_API then
 		local obj = new(className)
