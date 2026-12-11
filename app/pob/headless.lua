@@ -143,42 +143,93 @@ function es_sm(o, k, ...)
 end
 local SAFE_KW = { ["and"] = true, ["or"] = true, ["not"] = true, ["return"] = true, ["then"] = true, ["do"] = true,
 	["else"] = true, ["elseif"] = true, ["in"] = true, ["if"] = true, ["while"] = true, ["until"] = true, ["local"] = true }
+local OPEN_OF = { [")"] = "(", ["]"] = "[", ["}"] = "{" }
+local CLOSE_OF = { ["("] = ")", ["["] = "]", ["{"] = "}" }
+-- ?. 앞의 피연산자 시작 위치를 거꾸로 찾음: 이름, .이름, :이름, [..], (..) 이 이어진 덩어리
+local function es_operand_start(line, q)
+	local j, start = q - 1, q
+	while j >= 1 do
+		local ch = line:sub(j, j)
+		if OPEN_OF[ch] then
+			local depth, k = 0, j
+			while k >= 1 do
+				local c = line:sub(k, k)
+				if OPEN_OF[c] then depth = depth + 1
+				elseif CLOSE_OF[c] then
+					depth = depth - 1
+					if depth == 0 then break end
+				end
+				k = k - 1
+			end
+			if k < 1 then return nil end
+			start, j = k, k - 1
+		elseif ch:match("[%w_]") then
+			local k = j
+			while k > 1 and line:sub(k - 1, k - 1):match("[%w_]") do k = k - 1 end
+			local word = line:sub(k, j)
+			if SAFE_KW[word] then break end
+			start, j = k, k - 1
+			local d = line:sub(j, j)
+			if (d == "." or d == ":") and line:sub(j - 1, j - 1) ~= "." then
+				j = j - 1
+			else
+				break
+			end
+		else
+			break
+		end
+	end
+	if start >= q then return nil end
+	return start
+end
+local function es_close(line, i)
+	-- line[i] 가 여는 괄호일 때 짝 닫는 괄호 위치
+	local depth = 0
+	for k = i, #line do
+		local c = line:sub(k, k)
+		if CLOSE_OF[c] then depth = depth + 1
+		elseif OPEN_OF[c] then
+			depth = depth - 1
+			if depth == 0 then return k end
+		end
+	end
+	return nil
+end
 local function es_desugar_safe(line)
 	if not line:find("?.", 1, true) then return line end
-	local function obj(pre, body)
-		if body ~= "" and SAFE_KW[pre] then return pre .. " ", body end
-		return "", pre .. body
-	end
-	local function call(pre, body, m, empty)
-		local k, o = obj(pre, body)
-		return k .. "es_sm(" .. o .. ", \"" .. m .. "\"" .. (empty and ")" or ", ")
-	end
-	local function field(pre, body, f)
-		local k, o = obj(pre, body)
-		return k .. "es_sn(" .. o .. ", \"" .. f .. "\")"
-	end
-	local function index(pre, body, br)
-		local k, o = obj(pre, body)
-		return k .. "es_sn(" .. o .. ", " .. br:sub(2, -2) .. ")"
-	end
-	for _ = 1, 10 do
-		local before = line
-		-- 메서드 호출  X?.:m(...)
-		line = line:gsub("([%a_][%w_%.:]*)(%b())%?%.:([%a_][%w_]*)%(%s*%)", function(p, b, m) return call(p, b, m, true) end)
-		line = line:gsub("([%a_][%w_%.:]*)(%b())%?%.:([%a_][%w_]*)%(", function(p, b, m) return call(p, b, m) end)
-		line = line:gsub("(%b())%?%.:([%a_][%w_]*)%(%s*%)", function(b, m) return call("", b, m, true) end)
-		line = line:gsub("(%b())%?%.:([%a_][%w_]*)%(", function(b, m) return call("", b, m) end)
-		line = line:gsub("([%a_][%w_%.]*)%?%.:([%a_][%w_]*)%(%s*%)", function(o, m) return call(o, "", m, true) end)
-		line = line:gsub("([%a_][%w_%.]*)%?%.:([%a_][%w_]*)%(", function(o, m) return call(o, "", m) end)
-		-- 인덱스  X?.[k]  (PoB2 0.24+)
-		line = line:gsub("([%a_][%w_%.:]*)(%b())%?%.(%b[])", function(p, b, k) return index(p, b, k) end)
-		line = line:gsub("(%b())%?%.(%b[])", function(b, k) return index("", b, k) end)
-		line = line:gsub("([%a_][%w_%.]*)%?%.(%b[])", function(o, k) return index(o, "", k) end)
-		-- 필드  X?.f
-		line = line:gsub("([%a_][%w_%.:]*)(%b())%?%.([%a_][%w_]*)", field)
-		line = line:gsub("(%b())%?%.([%a_][%w_]*)", function(b, f) return field("", b, f) end)
-		line = line:gsub("([%a_][%w_%.]*)%?%.([%a_][%w_]*)", function(o, f) return field(o, "", f) end)
-		if line == before then break end
+	local from = 1
+	for _ = 1, 50 do
+		local q = line:find("?.", from, true)
+		if not q then break end
+		local st = es_operand_start(line, q)
+		local after = q + 2
+		local rep, rest
+		if st then
+			local o = line:sub(st, q - 1)
+			local m, e = line:match("^:([%a_][%w_]*)%s*%(()", after)
+			if m then
+				local close = es_close(line, e - 1)
+				if close and line:sub(e, close - 1):match("^%s*$") then
+					rep, rest = "es_sm(" .. o .. ", \"" .. m .. "\")", close + 1
+				else
+					rep, rest = "es_sm(" .. o .. ", \"" .. m .. "\", ", e
+				end
+			elseif line:sub(after, after) == "[" then
+				local close = es_close(line, after)
+				if close then
+					rep, rest = "es_sn(" .. o .. ", " .. line:sub(after + 1, close - 1) .. ")", close + 1
+				end
+			else
+				local f, e = line:match("^([%a_][%w_]*)()", after)
+				if f then rep, rest = "es_sn(" .. o .. ", \"" .. f .. "\")", e end
+			end
+		end
+		if rep then
+			line = line:sub(1, st - 1) .. rep .. line:sub(rest)
+			from = st
+		else
+			from = q + 2
+		end
 	end
 	return line
 end
