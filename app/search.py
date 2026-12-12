@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from data import tier_range_text
+from data import BONDED_TIP, rune_label, tier_range_text
 from dialogs import DragHeader, FramelessDialog, SearchEdit
 
 
@@ -68,7 +68,8 @@ class ResultRow(QWidget):
             a.setObjectName("AddedTag")
             h.addWidget(a)
         if entry.get("src") == "rune":
-            r = QLabel(entry.get("rune_name", ""))  # 룬은 티어가 없음 → 룬 이름 표시
+            r = QLabel(rune_label(entry))  # 룬은 티어가 없음 → 룬 이름 표시
+            r.setToolTip(entry.get("rune_name", ""))
         else:
             r = QLabel(f"T1 {tier_range_text(entry['tiers'][0], entry)}  ·  {len(entry['tiers'])}단계")
         r.setObjectName("ResRange")
@@ -275,8 +276,15 @@ class SearchDialog(FramelessDialog):
         self.d_title.setText(e["ko"])
         avg = "  ·  평균값 (최소+최대)÷2 로 비교" if e["metric"] == "avg2" else ""
         if e.get("src") == "rune":
-            self.d_en.setText(f"룬  ·  {e.get('rune_name', '')}")
+            en_name = e.get("rune_name", "")
+            shown = rune_label(e)
+            txt = f"룬  ·  {shown}" + (f" ({en_name})" if shown != en_name else "")
+            if "Bonded:" in e.get("en", ""):
+                txt += "  ·  결속됨 줄은 결속 패시브가 있어야 적용"
+            self.d_en.setText(txt)
+            self.d_en.setToolTip(BONDED_TIP if "Bonded:" in e.get("en", "") else "")
         else:
+            self.d_en.setToolTip("")
             if e.get("crafted"):
                 prefix = "제작 벤치 · "
             elif e.get("src"):

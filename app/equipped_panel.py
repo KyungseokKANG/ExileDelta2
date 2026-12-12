@@ -24,7 +24,7 @@ from PySide6.QtWidgets import (
 
 from overlay import COL, DIM, SPIN, slot_label
 
-KIND_TAG = {"enchant": "인챈트", "implicit": "고정"}
+KIND_TAG = {"enchant": "인챈트", "implicit": "고정", "rune": "룬"}
 DEF_KO = {"Armour": "방어도", "Evasion": "회피", "EnergyShield": "에너지 보호막", "Ward": "수호"}
 
 
@@ -305,7 +305,12 @@ class EquippedPanel(QWidget):
         last_g = None
         for ln, g, aff in affix.ordered(data.get("lines") or [], self._slot()):
             key = (ln["list"], int(ln["idx"]))
-            one = {"text": _ko(ln["line"]), "tip": ln["line"], "d": ln.get("d") or {},
+            tip = ln["line"]
+            if ln.get("kind") == "rune" and ln["line"].startswith("Bonded:"):
+                from data import BONDED_TIP
+
+                tip += "\n" + BONDED_TIP
+            one = {"text": _ko(ln["line"]), "tip": tip, "d": ln.get("d") or {},
                    "unsupported": ln.get("unsupported")}
             if g and g == last_g and out:
                 out[-1]["keys"].append(key)

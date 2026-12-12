@@ -62,6 +62,27 @@ def tier_for_value(entry: dict, value: float) -> dict | None:
     return max(ok, key=lambda t: t["t"])
 
 
+_RUNE_GRADE = {"Lesser": 0, "Greater": 2, "Perfect": 3}
+
+
+def _rune_sort_key(e: dict) -> tuple:
+    """룬 목록 순서: 종류(룬 · 영혼 핵 · 우상 …) → 이름(등급 뺀 것) → 등급 → 효과."""
+    name = e.get("rune_name", "")
+    first, _, rest = name.partition(" ")
+    grade = _RUNE_GRADE.get(first)
+    family = rest if grade is not None else name
+    return (e.get("rtype", ""), family, 1 if grade is None else grade, e.get("en", ""))
+
+
+def rune_label(e: dict) -> str:
+    """룬 표시 이름: '하위 폭풍 룬' (한글 이름이 없으면 영문)."""
+    return e.get("rune_ko") or e.get("rune_name", "")
+
+
+BONDED_TIP = ("'결속됨' 줄은 결속 효과를 켜주는 패시브가 있어야 적용돼요. "
+              "없으면 PoB 계산에도 안 들어가요.")
+
+
 class ModDB:
     def __init__(self, path: Path | None = None):
         path = path or resource_path("data/mods_ko.json")
@@ -92,15 +113,26 @@ class ModDB:
             rd = json.loads(resource_path("data/runes_ko.json").read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return {}
+        try:
+            import ko2en
+
+            name_ko = ko2en.name_ko
+        except Exception:  # noqa: BLE001
+            def name_ko(_n: str) -> str:
+                return ""
         out: dict[str, list[dict]] = {}
         for slot, lst in (rd.get("runes") or {}).items():
             entries = []
             for i, r in enumerate(lst):
+                ko_name = name_ko(r["rune"])
                 entries.append({
                     "key": f"rune:{slot}:{i}", "gen": "", "en": r["en"].replace("\n", " / "),
                     "ko": r["ko"].replace("\n", " / "), "inf": "", "src": "rune", "crafted": False,
-                    "metric": "first", "rune_name": r["rune"],
-                    "tiers": [{"name": r["rune"], "text": r["en"], "lo": 0, "hi": 0, "t": 1, "lv": 0}]})
+                    "metric": "first", "rune_name": r["rune"], "rune_ko": ko_name, "rtype": r.get("rtype", ""),
+                    "tiers": [{"name": f"{ko_name} {r['rune']}".strip(), "text": r["en"], "lo": 0, "hi": 0,
+                               "t": 1, "lv": 0}]})
+            # 같은 룬끼리 등급 순(하위 → 일반 → 상위 → 완벽한)으로 모아서 보여줌 (key 는 파일 순서 그대로)
+            entries.sort(key=_rune_sort_key)
             out[slot] = entries
         return out
 

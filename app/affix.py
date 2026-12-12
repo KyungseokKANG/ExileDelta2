@@ -83,7 +83,7 @@ def no_db(pob_slot: str | None) -> bool:
 
 def group(kind: str, aff: str) -> int:
     """보여줄 순서: 인챈트 → 고정(implicit) → 접두 → 접미 → 그 밖."""
-    if kind == "enchant":
+    if kind in ("enchant", "rune"):  # 룬 줄도 게임처럼 맨 위 (인챈트 다음)
         return 0
     if kind == "implicit":
         return 1

@@ -2898,14 +2898,20 @@ local function explainPick(o)
 	end
 	return t
 end
+-- 아이템 줄 하나 빼기. 룬 줄은 PoB2 가 "Rune: 이름" 에서 다시 만들어내서 지워도 돌아옴 → disabled 표시로 끔
+function es_drop_line(item, listName, i)
+	local t = item[listName]
+	if not t or not t[i] then return end
+	if listName == "runeModLines" then t[i].disabled = true else table.remove(t, i) end
+end
 local function explainLines(item, slotName, calcFunc, ref, sign)
 	local out = { }
 	local raw = item:BuildRaw()
-	for _, listName in ipairs({ "enchantModLines", "implicitModLines", "explicitModLines" }) do
+	for _, listName in ipairs({ "enchantModLines", "runeModLines", "implicitModLines", "explicitModLines" }) do
 		for i, ml in ipairs(item[listName] or { }) do
 			local ok, st = pcall(function()
 				local clone = es_newobj("Item", raw)
-				table.remove(clone[listName], i)
+				es_drop_line(clone, listName, i)
 				clone:BuildAndParseRaw()
 				clone:BuildModList()
 				return explainPick(calcFunc({ repSlotName = slotName, repItem = clone }))
@@ -2929,7 +2935,7 @@ end
 
 -- '장착템 옵션 끄고 켜기': 지금 슬롯에 낀 아이템에서 spec("explicitModLines:2,implicitModLines:1") 줄을 뺀
 -- 상태로 계산. 줄 목록도 같이 돌려줌 (번호 = PoB 목록 안 순서, 다시 부를 때 그대로 씀)
-local VARIANT_LISTS = { "enchantModLines", "implicitModLines", "explicitModLines" }
+local VARIANT_LISTS = { "enchantModLines", "runeModLines", "implicitModLines", "explicitModLines" }
 function es_slot_variant(slotName, spec, contrib, nodef)
 	local itemsTab = build.itemsTab
 	local slot = itemsTab.slots[slotName]
@@ -2991,7 +2997,7 @@ function es_slot_variant(slotName, spec, contrib, nodef)
 		for _, listName in ipairs(VARIANT_LISTS) do
 			local t = clone[listName] or { }
 			for i = #t, 1, -1 do
-				if off[listName .. ":" .. i] then table.remove(t, i) end
+				if off[listName .. ":" .. i] then es_drop_line(clone, listName, i) end
 			end
 		end
 		clone:BuildAndParseRaw()
