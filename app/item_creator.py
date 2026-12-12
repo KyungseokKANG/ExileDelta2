@@ -164,6 +164,13 @@ class ItemCreator(QWidget):
         bb.setObjectName("Primary")
         bb.clicked.connect(self._new_base)
         bv.addWidget(bb)
+        # ＋ 레어: PoB 아이템 텍스트(또는 게임 Ctrl+C)를 붙여넣어 옵션째로 시작
+        self.pob_paste_btn = QPushButton("PoB 코드 붙여넣기")
+        self.pob_paste_btn.setToolTip("PoB 아이템 텍스트(또는 게임에서 Ctrl+C 한 글)를 붙여넣으면\n"
+                                      "베이스·옵션이 그대로 들어간 아이템으로 시작해요")
+        self.pob_paste_btn.clicked.connect(self._paste_pob)
+        self.pob_paste_btn.setVisible(False)
+        bv.addWidget(self.pob_paste_btn)
         self.tabs.addTab(tb, "베이스로 만들기")
 
         # 레어 템플릿 (PoB rare DB)
@@ -274,6 +281,7 @@ class ItemCreator(QWidget):
         self.slot, self.slot_label, self.cid = slot, label, c["id"]
         self.edit_mode = edit
         self.add_mode = False
+        self.pob_paste_btn.setVisible(False)  # 이 창엔 '텍스트' 탭이 따로 있음
         for i in range(self.tabs.count()):
             self.tabs.setTabVisible(i, True)
         self.slot_pick.setVisible(False)
@@ -345,6 +353,7 @@ class ItemCreator(QWidget):
         self.add_mode = True
         self.add_path = path
         uni = path == "unique"
+        self.pob_paste_btn.setVisible(not uni)
         self.left.setVisible(True)
         self.reset_btn.setVisible(False)
         # 고른 갈래의 탭만 보여줌 (0=유니크, 1=베이스로 만들기, 2=레어 예시, 3=텍스트)
@@ -481,8 +490,22 @@ class ItemCreator(QWidget):
         self._new({"from": "base", "base": it.data(Qt.ItemDataRole.UserRole),
                    "rarity": self.b_rarity.currentData(), "title": self.b_title.text().strip()})
 
+    def _paste_pob(self) -> None:
+        from dialogs import TextInputDialog
+
+        d = TextInputDialog(
+            self, "PoB 코드 붙여넣기",
+            "PoB 에서 아이템을 Ctrl+C 한 글(또는 게임에서 Ctrl+C 한 글, 한글도 됨)을 붙여넣고 확인을 누르세요.\n"
+            "옵션이 그대로 들어간 아이템이 만들어지고, 넣을 부위를 고른 뒤 '장비 목록에 추가' 하면 돼요.",
+            "Item Class: Quarterstaves\nRarity: Rare\n…")
+        if d.exec() != d.DialogCode.Accepted:
+            return
+        self._start_text(d.text())
+
     def _new_text(self) -> None:
-        text = self.t_edit.toPlainText().strip()
+        self._start_text(self.t_edit.toPlainText().strip())
+
+    def _start_text(self, text: str) -> None:
         if not text:
             return
         if HANGUL.search(text):

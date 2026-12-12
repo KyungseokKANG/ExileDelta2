@@ -2,7 +2,17 @@
 from __future__ import annotations
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import QDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QPushButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (
+    QDialog,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QPlainTextEdit,
+    QPushButton,
+    QVBoxLayout,
+    QWidget,
+)
 
 
 class SearchEdit(QLineEdit):
@@ -101,6 +111,56 @@ class MessageDialog(FramelessDialog):
         ok.clicked.connect(self.accept)
         h.addWidget(ok)
         v.addLayout(h)
+
+
+class TextInputDialog(FramelessDialog):
+    """여러 줄 글 붙여넣기 창 (확인 → accept, 글은 .text())."""
+
+    def __init__(self, parent, title: str, hint: str, placeholder: str = "", ok_text: str = "확인"):
+        super().__init__(parent)
+        self.resize(560, 520)
+        v = QVBoxLayout(self.frame)
+        v.setContentsMargins(22, 18, 22, 16)
+        v.setSpacing(10)
+        head = DragHeader()
+        hh = QHBoxLayout(head)
+        hh.setContentsMargins(0, 0, 0, 0)
+        t = QLabel(title)
+        t.setObjectName("DialogTitle")
+        hh.addWidget(t)
+        v.addWidget(head)
+        m = QLabel(hint)
+        m.setObjectName("DialogText")
+        m.setWordWrap(True)
+        v.addWidget(m)
+        self.edit = QPlainTextEdit()
+        self.edit.setPlaceholderText(placeholder)
+        v.addWidget(self.edit, 1)
+        self.err = QLabel()
+        self.err.setStyleSheet("color: #e07a6a;")
+        self.err.setVisible(False)
+        v.addWidget(self.err)
+        h = QHBoxLayout()
+        h.addStretch(1)
+        c = QPushButton("취소")
+        c.clicked.connect(self.reject)
+        h.addWidget(c)
+        ok = QPushButton(ok_text)
+        ok.setObjectName("Primary")
+        ok.clicked.connect(self._ok)
+        h.addWidget(ok)
+        v.addLayout(h)
+        self.edit.setFocus()
+
+    def _ok(self) -> None:
+        if not self.text():
+            self.err.setText("붙여넣은 내용이 없어요")
+            self.err.setVisible(True)
+            return
+        self.accept()
+
+    def text(self) -> str:
+        return self.edit.toPlainText().strip()
 
 
 def confirm(parent, title: str, text: str, ok_text: str = "확인", danger: bool = False) -> bool:
