@@ -427,6 +427,77 @@ end
 build = mainObject.main.modes["BUILD"]
 
 -------------------------------------------------------------------------------
+-- 영구 능력치(퀘스트 보상) 1.0 맞춤
+-- PoE2 1.0 (2026-12-11) 에서 막간(Interlude 1~3)이 5 · 6막으로 바뀜. PoB2 0.25 자료는 아직 막간 기준이라
+-- 막간 보상(일곱 기둥 · 용암 제단 · 리타라)을 빼고 1.0 보상(5막 두 개 + 칼구르 원정 은총 셋)을 넣음.
+-- 무기 세트 포인트 항목(useConfig=false)은 PoB 의 액트 · 레벨 추정에 쓰이므로 그대로 둠.
+-- 순서 주의: 계정 가져오기의 자동 판정(ImportQuestRewardConfig)은 앞 항목부터 수치를 가져가므로
+-- 메드베드(생명력+마나)를 신비한 약병(생명력)보다 앞에 둠. 화면에는 막 순서로 정렬해서 보여 줌.
+-------------------------------------------------------------------------------
+ES_QUEST_10 = {
+	{ Act = 6, Description = "Act 6", Area = "Ruins of Kingsmarch", Info = "Medved's Boon",
+	  Stat = "5% increased maximum Life\n5% increased maximum Mana", AreaLevel = 65, useConfig = true },
+	{ Act = 6, Description = "Act 6", Area = "Ruins of Kingsmarch", Info = "Vorana's Boon",
+	  Stat = "+5% to all Elemental Resistances", AreaLevel = 65, useConfig = true },
+	{ Act = 5, Description = "Act 5", Area = "The Cisterns", Info = "Mysterious Vial",
+	  Stat = "5% increased maximum Life", AreaLevel = 55, useConfig = true },
+	{ Act = 5, Description = "Act 5", Area = "Blighted Crypt", Info = "Gemcrust Skull",
+	  Stat = "+40 to Spirit", AreaLevel = 56, useConfig = true },
+	{ Act = 6, Description = "Act 6", Area = "Ruins of Kingsmarch", Info = "Uhtred's Boon",
+	  Stat = "+10 to Spirit", AreaLevel = 65, useConfig = true },
+}
+-- 정신력은 퀘스트 셋 이상이 같은 수치를 줘서 PoB 판정이 틀림 → 가져오기 뒤 합계로 다시 고름 (es_fix_quest_spirit)
+local ES_SPIRIT_QUESTS = {
+	{ var = "questAct 1FreythornKing In The Mists", v = 30 },
+	{ var = "questAct 3Azak BogIgnagduk", v = 30 },
+	{ var = "questAct 5Blighted CryptGemcrust Skull", v = 40 },
+	{ var = "questAct 6Ruins of KingsmarchUhtred's Boon", v = 10 },
+}
+do
+	local ok, e = pcall(function()
+		if type(data) ~= "table" or type(data.questRewards) ~= "table" then return end
+		local hasInterlude = false
+		for _, q in ipairs(data.questRewards) do
+			if type(q.Description) == "string" and q.Description:match("^Interlude") then hasInterlude = true end
+		end
+		if not hasInterlude then return end -- PoB 가 1.0 자료로 바뀌었으면 손대지 않음
+		local out = { }
+		for _, q in ipairs(data.questRewards) do
+			local interludeStat = q.useConfig ~= false and type(q.Description) == "string"
+				and q.Description:match("^Interlude")
+			if not interludeStat then out[#out + 1] = q end
+		end
+		for _, q in ipairs(ES_QUEST_10) do out[#out + 1] = q end
+		data.questRewards = out
+		-- PoB Configuration 탭(Modules.ConfigOptions 는 시작할 때 한 번 읽힘)의 Quest Rewards 칸도 새 자료로
+		local fresh = LoadModule("Modules/ConfigOptions")
+		local cached = package.loaded["Modules.ConfigOptions"]
+		if type(cached) == "table" then
+			local function questPart(t)
+				local first
+				for i, v in ipairs(t) do
+					if v.section == "Quest Rewards" then first = i break end
+				end
+				if not first then return nil end
+				local last = #t
+				for i = first + 1, #t do
+					if t[i].section then last = i - 1 break end
+				end
+				return first, last
+			end
+			local a, b = questPart(cached)
+			local fa, fb = questPart(fresh)
+			if a and fa then
+				for i = b, a, -1 do table.remove(cached, i) end
+				for i = fb, fa, -1 do table.insert(cached, a, fresh[i]) end
+			end
+		end
+		es_quest_10 = true
+	end)
+	if not ok then _ES_LOG("quest 1.0 patch: " .. tostring(e)) end
+end
+
+-------------------------------------------------------------------------------
 -- Exile Delta 2 API (es_*)
 -------------------------------------------------------------------------------
 local STAT_KEYS = {
@@ -774,8 +845,22 @@ function es_apply_prefs(p)
 	local input = ct.configSets[ct.activeConfigSetId].input
 	-- 저항 페널티는 처음 등록할 때(액트 초반) 추정값이 계속 이어지면 안 됨: 진행은 앞으로만 가니 더 센 쪽을 씀
 	local freshPen = input.resistancePenalty or -60
+	-- 퀘스트 보상은 게임이 알려 준 값(이번에 가져온 것)이 맞음 → 예전 설정으로 덮지 않음
+	local freshQuest
+	if es_quest_from_game then
+		freshQuest = { }
+		for k, v in pairs(input) do
+			if type(k) == "string" and k:sub(1, 5) == "quest" then freshQuest[k] = v end
+		end
+	end
 	for k in pairs(input) do input[k] = nil end
 	for k, v in pairs(p.config) do input[k] = v end
+	if freshQuest then
+		for k in pairs(input) do
+			if type(k) == "string" and k:sub(1, 5) == "quest" then input[k] = nil end
+		end
+		for k, v in pairs(freshQuest) do input[k] = v end
+	end
 	local prevPen = input.resistancePenalty or -60
 	if freshPen < prevPen then input.resistancePenalty = freshPen end
 	if ct.UpdateControls then ct:UpdateControls() end
@@ -883,6 +968,37 @@ function es_load_character_json(json, prevXml)
 	return true
 end
 
+-- 게임이 알려 준 영구 정신력 합계로 어느 퀘스트를 받았는지 고름: 합이 맞는 조합 중 퀘스트 수가 적고 앞 막인 쪽
+function es_fix_quest_spirit(questStats)
+	if not es_quest_10 then return end
+	local total = 0
+	for _, st in ipairs(questStats) do
+		local t = tostring(st)
+		if escapeGGGString then t = escapeGGGString(t) end
+		local n = t:lower():match("^%s*%+(%d+) to spirit%s*$")
+		if n then total = total + tonumber(n) end
+	end
+	local best, bestCnt, bestCost
+	for mask = 0, 15 do
+		local sum, cnt, cost = 0, 0, 0
+		for i, q in ipairs(ES_SPIRIT_QUESTS) do
+			if bit.band(mask, bit.lshift(1, i - 1)) ~= 0 then sum, cnt, cost = sum + q.v, cnt + 1, cost + i end
+		end
+		if sum == total and (not best or cnt < bestCnt or (cnt == bestCnt and cost < bestCost)) then
+			best, bestCnt, bestCost = mask, cnt, cost
+		end
+	end
+	if not best then return end
+	local ct = build.configTab
+	local input = ct.configSets[ct.activeConfigSetId].input
+	for i, q in ipairs(ES_SPIRIT_QUESTS) do
+		input[q.var] = bit.band(best, bit.lshift(1, i - 1)) ~= 0
+	end
+	ct:BuildModList()
+	build.modFlag = true
+	build.buildFlag = true
+end
+
 function es_load_character_json_raw(json)
 	es_new()
 	local dkjson = require "dkjson"
@@ -898,6 +1014,11 @@ function es_load_character_json_raw(json)
 	char.equipment = char.equipment or { }
 	char.skills = char.skills or { }
 	build.importTab:ImportPassiveTreeAndJewels(char, true)
+	es_quest_from_game = type(char.passives.quest_stats) == "table"
+	if es_quest_from_game then
+		local okq, eq = pcall(es_fix_quest_spirit, char.passives.quest_stats)
+		if not okq then _ES_LOG("quest spirit: " .. tostring(eq)) end
+	end
 	frame()
 	build.importTab:ImportItemsAndSkills(char, true, true, false)
 	pcall(esRestoreItemNames, char)
@@ -1190,6 +1311,8 @@ function es_summary()
 		end
 	end
 	out.config = es_get_config()
+	local okq, quests = pcall(es_get_quests)
+	out.quests = okq and quests or nil
 	out.skillDPS = { }
 	for i, s in ipairs(build.calcsTab.mainOutput.SkillDPS or { }) do
 		out.skillDPS[i] = { name = s.name, dps = s.dps, count = s.count, trigger = s.trigger }
@@ -1214,6 +1337,8 @@ for _, v in ipairs(configVarList) do
 end
 -- 편집 대상에서 제외하는 섹션: 사용자 정의 모드는 텍스트라 제외 (적 설정은 PoB 처럼 고칠 수 있게)
 local LOCKED_SECTIONS = { ["Custom Modifiers"] = true }
+-- 따로 탭(영구 능력치)에서 다루는 섹션: 계산 설정 목록 · 기본값 되돌리기에서 빠짐
+local OWN_TAB_SECTIONS = { ["Quest Rewards"] = true }
 local configVarSection = { }
 do
 	local sec
@@ -1250,7 +1375,7 @@ function es_get_config()
 			secIdx = secIdx + 1
 			j = 0
 			cur = { name = vd.section, col = vd.col, items = { } }
-			if not LOCKED_SECTIONS[vd.section] then res.sections[#res.sections + 1] = cur end
+			if not LOCKED_SECTIONS[vd.section] and not OWN_TAB_SECTIONS[vd.section] then res.sections[#res.sections + 1] = cur end
 		elseif cur then
 			j = j + 1
 			local section = ct.sectionList[secIdx]
@@ -1260,7 +1385,9 @@ function es_get_config()
 			local v = vd.var and input[vd.var]
 			local def = vd.var and ct:GetDefaultState(vd.var, type(v))
 			local changed = vd.var and v ~= nil and v ~= def and not (v == false and def == nil)
-			if LOCKED_SECTIONS[cur.name] then
+			if OWN_TAB_SECTIONS[cur.name] then
+				-- 영구 능력치 탭에서 보여 줌
+			elseif LOCKED_SECTIONS[cur.name] then
 				if changed and vd.type ~= "text" then
 					res.locked[#res.locked + 1] = { label = cleanLabel(vd.label), value = valueText(vd, v) }
 				end
@@ -1309,14 +1436,63 @@ function es_set_config(var, value)
 	return true
 end
 
+-- 영구 능력치(퀘스트 보상): PoB Data/QuestRewards 그대로, 설정 키는 PoB ConfigOptions 와 같은 규칙
+function es_get_quests()
+	local ct = build.configTab
+	local input = ct.configSets[ct.activeConfigSetId].input
+	local out = { }
+	for _, q in ipairs(data.questRewards or { }) do
+		if q.useConfig ~= false then
+			local var = "quest" .. q.Description .. q.Area .. q.Info
+			local v = input[var]
+			local e = { var = var, act = q.Act, desc = q.Description, area = q.Area, info = q.Info }
+			if q.Stat then
+				e.type = "check"
+				e.stat = q.Stat
+				if v == nil then v = true end
+				e.value = v and true or false
+			else
+				e.type = "list"
+				e.options = { }
+				for k, o in ipairs(q.Options or { }) do e.options[k] = o end
+				e.value = (type(v) == "string" and v) or "None"
+			end
+			e.order = #out + 1
+			out[#out + 1] = e
+		end
+	end
+	table.sort(out, function(a, b)
+		if (a.act or 0) ~= (b.act or 0) then return (a.act or 0) < (b.act or 0) end
+		return a.order < b.order
+	end)
+	return out
+end
+
+-- 여러 설정 한 번에 (JSON {var: value}) → 재계산 한 번
+function es_set_configs(json)
+	local dkjson = require "dkjson"
+	local t = dkjson.decode(json) or { }
+	local ct = build.configTab
+	local input = ct.configSets[ct.activeConfigSetId].input
+	for k, v in pairs(t) do input[k] = v end
+	if ct.UpdateControls then ct:UpdateControls() end
+	ct:BuildModList()
+	build.modFlag = true
+	build.buildFlag = true
+	frame()
+	return true
+end
+
 function es_reset_config()
 	local ct = build.configTab
 	local input = ct.configSets[ct.activeConfigSetId].input
 	for k in pairs(input) do
-		if not LOCKED_SECTIONS[configVarSection[k] or ""] then input[k] = nil end
+		local sec = configVarSection[k] or ""
+		if not LOCKED_SECTIONS[sec] and not OWN_TAB_SECTIONS[sec] then input[k] = nil end
 	end
 	for _, vd in ipairs(configVarList) do
-		if vd.var and not LOCKED_SECTIONS[configVarSection[vd.var] or ""] then
+		local sec = vd.var and (configVarSection[vd.var] or "")
+		if vd.var and not LOCKED_SECTIONS[sec] and not OWN_TAB_SECTIONS[sec] then
 			input[vd.var] = vd.defaultState
 			if vd.defaultIndex then input[vd.var] = vd.list[vd.defaultIndex].val end
 		end

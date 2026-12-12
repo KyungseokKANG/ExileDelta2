@@ -125,6 +125,12 @@ class PobEngine:
         self.g.es_set_config(var.encode("utf-8"), self._lv(value))
         return self.summary()
 
+    def set_configs(self, values: dict) -> dict:
+        import json
+
+        self.g.es_set_configs(json.dumps(values).encode("utf-8"))
+        return self.summary()
+
     def reset_config(self) -> dict:
         self.g.es_reset_config()
         return self.summary()

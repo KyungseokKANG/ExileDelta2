@@ -464,11 +464,12 @@ class CharacterPage(QWidget):
                 "피하고 싶은 경로석 옵션 고르기 → 경로석에 Ctrl+C 하면 경고",
                 "부위별 DPS 최적 옵션 찾기 (실험 기능)",
                 "게임 위에 항상 떠 있는 메모 (에센스 · 바알 · 준 정리용)",
-                "버들가지 제웅 부위(머리 · 몸통 · 팔 · 다리) 골라 넣기 — 계정 가져오기에는 안 들어와요")
+                "버들가지 제웅 부위(머리 · 몸통 · 팔 · 다리) 골라 넣기 — 계정 가져오기에는 안 들어와요",
+                "캠페인 퀘스트 영구 보상(저항 · 정신력 · 생명력 등) 받음/안 받음, 고르는 보상 선택")
         # 탭 번호(설정에 저장됨)는 PoE1 판과 같게 둠. 버들가지 제웅(6)은 PoE1 전용이라 PoE2 판에선 버튼을 숨김
-        order = (0, 1, 2, 3, 4, 5)
+        order = (0, 1, 7, 2, 3, 4, 5)
         for i, name in enumerate(("장비 · 주얼", "스킬 · 젬", "계산 설정", "비선호 경로석", "옵션 최적화 (Beta)", "메모",
-                                  "버들가지 제웅")):
+                                  "버들가지 제웅", "영구 능력치 (퀘보상)")):
             b = QPushButton(name)
             b.setObjectName("SubTab")
             b.setCheckable(True)
@@ -497,7 +498,7 @@ class CharacterPage(QWidget):
         v = QVBoxLayout(host)
         v.setContentsMargins(0, 0, 6, 0)
         v.setSpacing(12)
-        self.sub_pages = [QWidget() for _ in range(7)]
+        self.sub_pages = [QWidget() for _ in range(8)]
         page_eq = QVBoxLayout(self.sub_pages[0])
         page_gem = QVBoxLayout(self.sub_pages[1])
         page_cfg = QVBoxLayout(self.sub_pages[2])
@@ -505,7 +506,8 @@ class CharacterPage(QWidget):
         page_beta = QVBoxLayout(self.sub_pages[4])
         page_memo = QVBoxLayout(self.sub_pages[5])
         page_wick = QVBoxLayout(self.sub_pages[6])
-        for pl in (page_eq, page_gem, page_cfg, page_map, page_beta, page_memo, page_wick):
+        page_quest = QVBoxLayout(self.sub_pages[7])
+        for pl in (page_eq, page_gem, page_cfg, page_map, page_beta, page_memo, page_wick, page_quest):
             pl.setContentsMargins(0, 0, 0, 0)
             pl.setSpacing(12)
 
@@ -520,6 +522,12 @@ class CharacterPage(QWidget):
         gem_card, gmv = card("스킬 그룹 · 젬")
         self.gems = GemsCard(self, gmv)
         page_gem.addWidget(gem_card)
+
+        from quest_panel import QuestCard
+
+        quest_card, qv = card("영구 능력치  ·  캠페인 퀘스트 보상")
+        self.quests = QuestCard(self, qv)
+        page_quest.addWidget(quest_card)
 
         from wicker_panel import WickerCard
 
@@ -1348,6 +1356,7 @@ class CharacterPage(QWidget):
         if getattr(self, "_sub_i", 0) == 2:
             self._render_config(s)
         self._render_config(s)
+        self.quests.render(s)
 
     def _render_config(self, s: dict) -> None:
         def clear(layout):
@@ -1366,7 +1375,8 @@ class CharacterPage(QWidget):
             f"계산 엔진: <b>Path of Building {html.escape(str(s.get('pobVersion', '?')))}</b>"
             f" &nbsp;·&nbsp; 기본값과 다른 항목 <b style='color:#e8b65a'>{n_changed}</b>개 (금색)"
             f"<br><span style='color:{DIM}'>PoB 처럼 이 빌드에 관련된 항목만 보입니다. "
-            f"적 설정(보스 종류 · 적 저항 등)도 PoB 처럼 바꿀 수 있어요. 마우스를 올리면 PoB 원문 설명이 보입니다.</span>")
+            f"적 설정(보스 종류 · 적 저항 등)도 PoB 처럼 바꿀 수 있어요. 마우스를 올리면 PoB 원문 설명이 보입니다. "
+            f"퀘스트 보상(Quest Rewards)은 '영구 능력치' 탭에 있어요.</span>")
         q = self.cfg_search.live_text().strip().lower()
         only_changed = self.cfg_changed.isChecked()
         shown_any = False
