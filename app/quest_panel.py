@@ -90,8 +90,8 @@ class QuestCard:
             "캠페인 퀘스트로 영구히 받는 보상이에요 (PoB Configuration 의 Quest Rewards 와 같은 값).<br>"
             f"<span style='color:{DIM}'>계정에서 가져온 캐릭터는 받은 보상이 자동으로 체크돼요. "
             "바꾸면 바로 다시 계산하고, PoB 코드로 복사해도 그대로 들어가요. 하나만 고르는 보상은 목록에서 골라 주세요.<br>"
-            "PoB2 자료는 아직 예전 막간(Interlude) 기준이라, 1.0 에 맞게 막간 보상을 빼고 5막 · 6막(칼구르 원정 은총) "
-            "보상으로 바꿔 넣었어요.</span>")
+            "PoB2 자료는 아직 예전 막간(Interlude) 기준이라, 1.0 에 맞게 막간 보상을 빼고 5막 "
+            "보상으로 바꿔 넣었어요 (6막에는 영구 능력치 보상이 없어요).</span>")
         self.info.setObjectName("SectionLabel")
         self.info.setWordWrap(True)
         self.info.setTextFormat(Qt.TextFormat.RichText)

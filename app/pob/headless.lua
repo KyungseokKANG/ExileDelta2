@@ -429,29 +429,20 @@ build = mainObject.main.modes["BUILD"]
 -------------------------------------------------------------------------------
 -- 영구 능력치(퀘스트 보상) 1.0 맞춤
 -- PoE2 1.0 (2026-12-11) 에서 막간(Interlude 1~3)이 5 · 6막으로 바뀜. PoB2 0.25 자료는 아직 막간 기준이라
--- 막간 보상(일곱 기둥 · 용암 제단 · 리타라)을 빼고 1.0 보상(5막 두 개 + 칼구르 원정 은총 셋)을 넣음.
+-- 막간 보상(일곱 기둥 · 용암 제단 · 리타라)을 빼고 1.0 보상(5막 두 개)을 넣음. 6막에는 영구 능력치 보상 없음.
 -- 무기 세트 포인트 항목(useConfig=false)은 PoB 의 액트 · 레벨 추정에 쓰이므로 그대로 둠.
--- 순서 주의: 계정 가져오기의 자동 판정(ImportQuestRewardConfig)은 앞 항목부터 수치를 가져가므로
--- 메드베드(생명력+마나)를 신비한 약병(생명력)보다 앞에 둠. 화면에는 막 순서로 정렬해서 보여 줌.
 -------------------------------------------------------------------------------
 ES_QUEST_10 = {
-	{ Act = 6, Description = "Act 6", Area = "Ruins of Kingsmarch", Info = "Medved's Boon",
-	  Stat = "5% increased maximum Life\n5% increased maximum Mana", AreaLevel = 65, useConfig = true },
-	{ Act = 6, Description = "Act 6", Area = "Ruins of Kingsmarch", Info = "Vorana's Boon",
-	  Stat = "+5% to all Elemental Resistances", AreaLevel = 65, useConfig = true },
 	{ Act = 5, Description = "Act 5", Area = "The Cisterns", Info = "Mysterious Vial",
 	  Stat = "5% increased maximum Life", AreaLevel = 55, useConfig = true },
 	{ Act = 5, Description = "Act 5", Area = "Blighted Crypt", Info = "Gemcrust Skull",
 	  Stat = "+40 to Spirit", AreaLevel = 56, useConfig = true },
-	{ Act = 6, Description = "Act 6", Area = "Ruins of Kingsmarch", Info = "Uhtred's Boon",
-	  Stat = "+10 to Spirit", AreaLevel = 65, useConfig = true },
 }
 -- 정신력은 퀘스트 셋 이상이 같은 수치를 줘서 PoB 판정이 틀림 → 가져오기 뒤 합계로 다시 고름 (es_fix_quest_spirit)
 local ES_SPIRIT_QUESTS = {
 	{ var = "questAct 1FreythornKing In The Mists", v = 30 },
 	{ var = "questAct 3Azak BogIgnagduk", v = 30 },
 	{ var = "questAct 5Blighted CryptGemcrust Skull", v = 40 },
-	{ var = "questAct 6Ruins of KingsmarchUhtred's Boon", v = 10 },
 }
 do
 	local ok, e = pcall(function()
@@ -980,7 +971,7 @@ function es_fix_quest_spirit(questStats)
 		if n then total = total + tonumber(n) end
 	end
 	local best, bestCnt, bestCost
-	for mask = 0, 15 do
+	for mask = 0, 2 ^ #ES_SPIRIT_QUESTS - 1 do
 		local sum, cnt, cost = 0, 0, 0
 		for i, q in ipairs(ES_SPIRIT_QUESTS) do
 			if bit.band(mask, bit.lshift(1, i - 1)) ~= 0 then sum, cnt, cost = sum + q.v, cnt + 1, cost + i end
