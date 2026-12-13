@@ -19,11 +19,25 @@ def updated_data_dir() -> Path:
 DICT_VERSION = 2  # dict_builder 출력 형식이 바뀌면 올림 → 예전 형식의 자동 갱신본은 무시
 
 
+def _bundled_dict_at() -> float:
+    """앱에 들어 있는 번역 사전을 만든 시각 (pack_app 이 data/dict_stamp.json 에 적음, 개발 폴더면 파일 시각)."""
+    base = Path(__file__).resolve().parent.parent
+    try:
+        return float(json.loads((base / "data" / "dict_stamp.json").read_text(encoding="utf-8"))["at"])
+    except (OSError, ValueError, KeyError, TypeError):
+        try:
+            return (base / "data" / "ko_en.json").stat().st_mtime
+        except OSError:
+            return 0.0
+
+
 def _updated_ok() -> bool:
+    """자동 갱신본을 쓸지: 형식이 맞고, 앱에 들어 있는 사전보다 새로 만든 것일 때만
+    (예전에 받아 둔 갱신본이 앱 업데이트로 들어온 새 사전을 가리지 않게)."""
     try:
         meta = json.loads((updated_data_dir() / "meta.json").read_text(encoding="utf-8"))
-        return meta.get("version") == DICT_VERSION
-    except (OSError, ValueError):
+        return meta.get("version") == DICT_VERSION and float(meta.get("at") or 0) >= _bundled_dict_at()
+    except (OSError, ValueError, TypeError):
         return False
 
 

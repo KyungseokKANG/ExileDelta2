@@ -40,6 +40,9 @@ def main() -> int:
         dest = stage / p.relative_to(ROOT)
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(p, dest)
+    # 번역 사전을 만든 시각: 앱이 예전에 자동 갱신해 둔 사전보다 이게 새로우면 이걸 씀 (data.py _updated_ok)
+    stamp = json.dumps({"at": max((ROOT / "data" / f).stat().st_mtime for f in ("ko_en.json", "names_ko.json"))})
+    (stage / "data" / "dict_stamp.json").write_text(stamp, encoding="utf-8")
 
     outdir.mkdir(parents=True, exist_ok=True)
     for old in outdir.glob("app-*.zip"):
@@ -48,6 +51,7 @@ def main() -> int:
     with zipfile.ZipFile(zpath, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
         for p in files():
             z.write(p, p.relative_to(ROOT).as_posix())
+        z.writestr("data/dict_stamp.json", stamp)
     sha = hashlib.sha256(zpath.read_bytes()).hexdigest()
     (outdir / "manifest.json").write_text(json.dumps(
         {"version": ver, "zip": zpath.name, "sha256": sha, "min_loader": min_loader}, indent=1), encoding="utf-8")
