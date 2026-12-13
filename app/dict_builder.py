@@ -155,6 +155,12 @@ def main(refresh: bool | None = None) -> None:
     for x in ee_ndjson("ko/items.ndjson", refresh):
         if x.get("namespace") == "GEM" and x.get("name") and x.get("refName") and x["name"] != x["refName"]:
             names.setdefault(x["refName"], x["name"])
+    # EE2 에 아직 없는 젬 이름(1.0 신규 스킬 · 아이템 부여 스킬 등)은 PobTools 젬 자료로 보충 — 짧은 제목만
+    for en, ko in pobtools("gems.json", refresh).items():
+        en, ko = clean_markup(str(en)).strip(), clean_markup(str(ko)).strip()
+        if (en and ko and en != ko and len(en) <= 40 and "{" not in en and "\n" not in en
+                and not en.endswith(".") and en[:1].isupper()):
+            names.setdefault(en, ko)
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     (OUT_DIR / "names_ko.json").write_text(json.dumps({"names": names}, ensure_ascii=False, separators=(",", ":")),
                                            encoding="utf-8")

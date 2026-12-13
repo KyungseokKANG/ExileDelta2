@@ -1332,6 +1332,7 @@ function es_summary()
 	out.config = es_get_config()
 	local okq, quests = pcall(es_get_quests)
 	out.quests = okq and quests or nil
+	out.quest10 = es_quest_10 and true or false
 	out.skillDPS = { }
 	for i, s in ipairs(build.calcsTab.mainOutput.SkillDPS or { }) do
 		out.skillDPS[i] = { name = s.name, dps = s.dps, count = s.count, trigger = s.trigger }

@@ -653,6 +653,15 @@ def _load_names() -> dict[str, str]:
                 _names = json.load(f).get("names", {})
         except Exception:  # noqa: BLE001
             _names = {}
+        # 1.0 신규 젬 등 위 사전에 없는 젬 이름 (poe2db 한국어 젬 목록에서 뽑음, tools/build_gems_ko.py) — 보충만
+        try:
+            from data import resource_path
+
+            with open(resource_path("data/gems_ko.json"), encoding="utf-8") as f:
+                for en, ko in json.load(f).items():
+                    _names.setdefault(en, ko)
+        except Exception:  # noqa: BLE001
+            pass
     return _names
 
 

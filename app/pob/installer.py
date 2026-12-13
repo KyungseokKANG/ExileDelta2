@@ -41,10 +41,30 @@ def installed() -> tuple[str, Path] | None:
     return None
 
 
-def latest_tag() -> str:
+# PoE2 1.0 신규 스킬(바이퍼 스트라이크 등)은 PoB2 정식판(0.25)에 아직 없고 개발판(dev)에만 있음.
+# 정식판이 DEV_UNTIL 이상으로 나오기 전까지는 이 커밋의 개발판 스냅샷을 대신 씀 (점검 · 되돌리기는 정식판과 같음)
+DEV_SHA = "868135ae474ee4014a32e3bd6a4a1d7a6e1ad4e9"
+DEV_TAG = "dev-" + DEV_SHA[:7]
+DEV_UNTIL = (0, 26, 0)
+
+
+def _ver(tag: str) -> tuple:
+    m = re.match(r"v?(\d+)\.(\d+)\.(\d+)", tag or "")
+    return tuple(int(x) for x in m.groups()) if m else ()
+
+
+def release_tag() -> str:
     r = requests.get(f"https://api.github.com/repos/{REPO}/releases/latest", headers=UA, timeout=20)
     r.raise_for_status()
     return r.json()["tag_name"]
+
+
+def latest_tag() -> str:
+    tag = release_tag()
+    v = _ver(tag)
+    if v and v < DEV_UNTIL:
+        return DEV_TAG
+    return tag
 
 
 def _sha_ok(data: bytes, sha1: str) -> bool:
@@ -137,6 +157,8 @@ def install(tag: str, progress=None, cancelled=None, activate_now: bool = True) 
     cancelled = cancelled or (lambda: False)
     root = BASE / tag
     root.mkdir(parents=True, exist_ok=True)
+    if tag == DEV_TAG:
+        return _install_dev(tag, root, progress, cancelled, activate_now)
 
     progress(0, 1, "manifest 받는 중…")
     man_url = f"https://raw.githubusercontent.com/{REPO}/{tag}/manifest.xml"
@@ -205,4 +227,71 @@ def install(tag: str, progress=None, cancelled=None, activate_now: bool = True) 
     if activate_now:
         activate(tag)
     progress(total, total, f"PoB {tag} 설치 완료")
+    return root / "src"
+
+
+def _git_blob_ok(data: bytes, sha: str) -> bool:
+    return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest() == sha
+
+
+def _install_dev(tag: str, root: Path, progress, cancelled, activate_now: bool) -> Path:
+    """개발판 스냅샷 설치 — 정식판 manifest 대신 git 트리 목록으로 받고 blob 해시로 확인."""
+    progress(0, 1, "파일 목록 받는 중…")
+    r = requests.get(f"https://api.github.com/repos/{REPO}/git/trees/{DEV_SHA}?recursive=1", headers=UA, timeout=30)
+    r.raise_for_status()
+    tree = r.json()
+    if tree.get("truncated"):
+        raise RuntimeError("파일 목록이 잘렸어요")
+    raw = f"https://raw.githubusercontent.com/{REPO}/{DEV_SHA}/"
+    jobs = []
+    for f in tree.get("tree", []):
+        path = f.get("path", "")
+        if f.get("type") != "blob" or Path(path).suffix.lower() in SKIP_EXT:
+            continue
+        if path.startswith("src/") and not path.startswith("src/Export/"):
+            pass
+        elif path.startswith("runtime/lua/") or path == "manifest.xml":
+            pass
+        else:
+            continue
+        jobs.append((raw + path, root / path, f["sha"]))
+
+    total = len(jobs)
+    done = 0
+    session = requests.Session()
+    session.headers.update(UA)
+
+    def fetch(url: str, dest: Path, sha: str) -> None:
+        if dest.exists() and _git_blob_ok(dest.read_bytes(), sha):
+            return
+        for attempt in range(3):
+            if cancelled():
+                raise RuntimeError("취소됨")
+            try:
+                resp = session.get(url, timeout=60)
+                resp.raise_for_status()
+                data = resp.content
+                if not _git_blob_ok(data, sha):
+                    raise RuntimeError(f"해시 불일치: {dest.name}")
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                tmp = dest.with_suffix(dest.suffix + ".tmp")
+                tmp.write_bytes(data)
+                os.replace(tmp, dest)
+                return
+            except Exception:
+                if attempt == 2:
+                    raise
+
+    with ThreadPoolExecutor(max_workers=16) as ex:
+        futs = [ex.submit(fetch, *j) for j in jobs]
+        for fut in as_completed(futs):
+            fut.result()
+            done += 1
+            if done % 5 == 0 or done == total:
+                progress(done, total, f"PoB 개발판 파일 받는 중… {done}/{total}")
+
+    (root / ".complete").write_text(tag, encoding="utf-8")
+    if activate_now:
+        activate(tag)
+    progress(total, total, "PoB 개발판 설치 완료")
     return root / "src"
