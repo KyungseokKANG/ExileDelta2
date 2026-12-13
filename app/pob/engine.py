@@ -94,9 +94,10 @@ class PobEngine:
         self.g.es_load_xml(xml.encode("utf-8"), name.encode("utf-8"))
         return self.summary()
 
-    def load_character_json(self, js: str, prev_xml: str | None = None) -> dict:
+    def load_character_json(self, js: str, prev_xml: str | None = None, keep_quests: bool = False) -> dict:
         """prev_xml: 다시 가져오기 전 빌드 — 거기서 고른 Full DPS·젬 사용·설정·플라스크 등을 새 데이터에 다시 적용."""
-        self.g.es_load_character_json(js.encode("utf-8"), prev_xml.encode("utf-8") if prev_xml else None)
+        self.g.es_load_character_json(js.encode("utf-8"), prev_xml.encode("utf-8") if prev_xml else None,
+                                      bool(keep_quests))
         return self.summary()
 
     def vaal_defaults(self, keep: list[str] | None) -> bool:

@@ -847,7 +847,7 @@ function es_apply_prefs(p)
 	local freshPen = input.resistancePenalty or -60
 	-- 퀘스트 보상은 게임이 알려 준 값(이번에 가져온 것)이 맞음 → 예전 설정으로 덮지 않음
 	local freshQuest
-	if es_quest_from_game then
+	if es_quest_from_game and not es_keep_quests then
 		freshQuest = { }
 		for k, v in pairs(input) do
 			if type(k) == "string" and k:sub(1, 5) == "quest" then freshQuest[k] = v end
@@ -938,7 +938,8 @@ function es_update_equipment(json, baseXml)
 	return true
 end
 
-function es_load_character_json(json, prevXml)
+function es_load_character_json(json, prevXml, keepQuests)
+	es_keep_quests = keepQuests and true or false
 	do
 		local dkjson = require "dkjson"
 		local input = dkjson.decode(json) or { }

@@ -167,6 +167,11 @@ def confirm(parent, title: str, text: str, ok_text: str = "확인", danger: bool
     return MessageDialog(parent, title, text, ok_text, "취소", danger).exec() == QDialog.DialogCode.Accepted
 
 
+def ask_yes_no(parent, title: str, text: str, yes_text: str = "예", no_text: str = "아니오") -> bool:
+    """예/아니오. 창을 그냥 닫으면 아니오."""
+    return MessageDialog(parent, title, text, yes_text, no_text, False).exec() == QDialog.DialogCode.Accepted
+
+
 def info(parent, title: str, text: str) -> None:
     MessageDialog(parent, title, text, "확인", None, False).exec()
 

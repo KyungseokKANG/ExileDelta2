@@ -32,7 +32,7 @@ from PySide6.QtWidgets import (
 
 from asyncjob import run_async
 from characters import CharacterStore
-from dialogs import SearchEdit, confirm, info
+from dialogs import SearchEdit, ask_yes_no, confirm, info
 from import_dialog import ImportDialog
 from pob import config_ko, importers, installer
 from storage import load_settings, save_settings
@@ -907,6 +907,18 @@ class CharacterPage(QWidget):
             self._busy_timer.stop()
             self.busy_label.setText("")
 
+    @staticmethod
+    def _quest_customized(c: dict | None) -> bool:
+        """퀘스트 보상 중 하나라도 기본값(고정 보상 받음 · 고르는 보상 안 고름)과 다르면 True."""
+        for q in ((c or {}).get("summary") or {}).get("quests") or []:
+            if not isinstance(q, dict):
+                continue
+            if q.get("type") == "check" and q.get("value") is False:
+                return True
+            if q.get("type") == "list" and q.get("value") not in (None, "None"):
+                return True
+        return False
+
     def _on_call_err(self, msg: str) -> None:
         self.loaded_id = None
         self.flash(f"PoB 계산 오류: {msg}")
@@ -944,6 +956,17 @@ class CharacterPage(QWidget):
             prev = self.store.xml(existing_id)
             if prev:
                 args["prev_xml"] = prev  # Full DPS·젬 사용·설정·플라스크 등 사용자가 고른 것 유지
+                # 영구 능력치(퀘보상): 게임이 주는 정보가 불완전할 수 있어 다시 가져오면 바뀔 수 있음 →
+                # 바꿔 둔 게 있으면 물어봄 (자동 갱신은 묻지 않고 유지)
+                if quiet:
+                    args["keep_quests"] = True
+                elif self._quest_customized(ec):
+                    args["keep_quests"] = not ask_yes_no(
+                        self, "영구 능력치 (퀘보상)",
+                        "이 캐릭터에 영구 능력치(퀘스트 보상) 설정이 되어 있어요.\n\n"
+                        "퀘스트 보상 설정을 초기화하고 캐릭터를 가져올까요?\n\n"
+                        "· 예: 퀘스트 보상을 가져온 정보 기준으로 다시 맞춰요\n"
+                        "· 아니오: 지금 설정을 그대로 두고 가져와요")
         if not quiet:
             self.flash("PoB 로 빌드 계산 중…")
             self.set_task(f"{name or '빌드'} 가져오는 중… PoB 로 계산하고 있어요",

@@ -60,7 +60,8 @@ def run(port: int, log_path: Path) -> int:
                     result["summary"] = engine.summary()
                 result["xml"] = engine.save_xml()
             elif cmd == "load_character":
-                result = {"summary": engine.load_character_json(args["json"], args.get("prev_xml"))}
+                result = {"summary": engine.load_character_json(args["json"], args.get("prev_xml"),
+                                                                   bool(args.get("keep_quests")))}
                 if "vaal_on" in args and engine.vaal_defaults(args["vaal_on"]):
                     result["summary"] = engine.summary()
                 result["xml"] = engine.save_xml()
