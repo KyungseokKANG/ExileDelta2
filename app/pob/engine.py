@@ -71,9 +71,29 @@ class PobEngine:
         g._ES_LOG = lambda m: self.log(m.decode("utf-8", "replace") if isinstance(m, bytes) else str(m))
         t0 = time.perf_counter()
         g._ES_TIME = lambda: int((time.perf_counter() - t0) * 1000)
+        bases = self._bases10()
+        if bases:
+            g._ES_BASES10 = self.lua.table_from(bases)
         boot = Path(__file__).with_name("headless.lua").read_bytes()
         self.lua.execute(boot)
         self.g = g
+
+    # PoE2 1.0 베이스 아이템(이름 · 방어 · 요구치가 많이 바뀜). PoB2 0.25 정식판은 아직 1.0 이전 자료라
+    # PoB2 개발판(dev)에서 받아 둔 Data/Bases 를 덮어씀 (headless.lua 의 LoadModule 에서). PoB 가 1.0 자료로
+    # 나오면(0.26 이상) 쓰지 않음. 파일 경로 대신 내용을 넘김 (LuaJIT 는 한글 경로를 못 엶)
+    BASES10_MAX_POB = (0, 25, 99)
+
+    def _bases10(self) -> dict:
+        import re
+
+        m = re.match(r"v?(\d+)\.(\d+)\.(\d+)", self.src.parent.name)
+        if not m or tuple(int(x) for x in m.groups()) > self.BASES10_MAX_POB:
+            return {}
+        d = Path(__file__).with_name("bases10")
+        out = {}
+        for f in sorted(d.glob("*.lua")) if d.is_dir() else []:
+            out[f.stem.encode()] = f.read_bytes()
+        return out
 
     # ---- zlib bridge ----
     @staticmethod

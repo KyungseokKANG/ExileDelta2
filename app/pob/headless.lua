@@ -321,9 +321,36 @@ function es_loadfile(fileName)
 	if func2 then return func2 end
 	return nil, err2
 end
+-- PoE2 1.0 베이스 아이템 덮어쓰기 (engine.py _bases10): 원래 자료를 읽은 뒤 같은 id 를 1.0 자료로 바꿈.
+-- 이름이 바뀐 베이스는 예전 이름도 남겨 둠(예전 이름을 쓰는 고유 아이템 · 저장된 빌드용, 기본 선택에서는 뒤로)
+local function es_apply_bases10(bt, itemBases)
+	local src = _ES_BASES10 and _ES_BASES10[bt]
+	if not src then return end
+	local f, err = loadstring(src, "@bases10/" .. bt .. ".lua")
+	if not f then _ES_LOG("bases10 " .. bt .. ": " .. tostring(err)) return end
+	local tmp = { }
+	local ok, e = pcall(function() f()(tmp) end)
+	if not ok then _ES_LOG("bases10 " .. bt .. ": " .. tostring(e)) return end
+	for id, base in pairs(tmp) do
+		local old = itemBases[id]
+		if old and old.name ~= base.name then
+			old.hidden = true
+			itemBases[id .. "#pre1.0"] = old
+		end
+		itemBases[id] = base
+	end
+end
 function LoadModule(fileName, ...)
 	if not fileName:match("%.lua") then fileName = fileName .. ".lua" end
 	local func, err = es_loadfile(fileName)
+	local bt = func and _ES_BASES10 and fileName:match("^Data/Bases/([%w_]+)%.lua$")
+	if bt and _ES_BASES10[bt] then
+		local orig = func(...)
+		return function(itemBases, ...)
+			orig(itemBases, ...)
+			es_apply_bases10(bt, itemBases)
+		end
+	end
 	if func then return func(...) end
 	error("LoadModule() error loading '"..fileName.."': "..tostring(err))
 end

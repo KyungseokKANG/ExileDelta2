@@ -2,7 +2,7 @@
 
   python tools/pack_app.py <stage 폴더> <출력 폴더>
 
-묶는 것: app/**/*.py, app/pob/headless.lua, data/*.json  (zip 안 경로: app/..., data/...)
+묶는 것: app/**/*.py, app/pob/headless.lua, app/pob/bases10/*.lua, data/*.json  (zip 안 경로: app/..., data/...)
 """
 from __future__ import annotations
 
@@ -20,6 +20,7 @@ ROOT = Path(__file__).resolve().parent.parent
 def files() -> list[Path]:
     out = [p for p in (ROOT / "app").rglob("*.py") if "__pycache__" not in p.parts]
     out.append(ROOT / "app" / "pob" / "headless.lua")
+    out += sorted((ROOT / "app" / "pob" / "bases10").glob("*.lua"))  # PoE2 1.0 베이스 (PoB2 dev)
     out += sorted((ROOT / "data").glob("*.json"))
     oauth = ROOT / "oauth.txt"  # 있으면 exe/업데이트에 포함 (내 명의 OAuth client_id·redirect — public client)
     if oauth.exists():
