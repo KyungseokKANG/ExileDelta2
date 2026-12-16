@@ -146,12 +146,12 @@ def run(port: int, log_path: Path) -> int:
             elif cmd == "tree_state":
                 result = {"state": engine.tree_state()}
             elif cmd == "tree_preview":
-                result = engine.tree_preview(args["id"])
+                result = engine.tree_preview(args["id"], args.get("mode", 0))
             elif cmd == "tree_mastery_preview":
                 result = engine.tree_mastery_preview(args["id"])
             elif cmd in ("tree_click", "tree_restore", "tree_reset", "tree_import_url"):
                 r = {
-                    "tree_click": lambda: engine.tree_click(args["id"], args.get("effect")),
+                    "tree_click": lambda: engine.tree_click(args["id"], args.get("effect"), args.get("mode", 0)),
                     "tree_restore": lambda: engine.tree_restore(args["snap"]),
                     "tree_reset": engine.tree_reset,
                     "tree_import_url": lambda: engine.tree_import_url(args["url"]),

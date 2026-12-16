@@ -1711,21 +1711,40 @@ local function layoutKey(spec)
 	return tostring(spec.treeVersion) .. ":" .. n .. ":" .. tostring(spec.curAscendClassId) .. ":" .. tostring(spec.curSecondaryAscendClassId or 0)
 end
 
+-- 지금 계산에 쓰는 무기 세트 (PoB: 주 스킬 그룹이 쓰는 무기 세트)
+local function calcWeaponSet()
+	local env = build.calcsTab.mainEnv
+	return env and env.weaponSet or 1
+end
+
 function es_tree_state()
 	local spec = build.spec
-	local used, ascUsed, secUsed, sockets = spec:CountAllocNodes()
-	local extra = build.calcsTab.mainOutput and build.calcsTab.mainOutput.ExtraPoints or 0
+	local used, ascUsed, secUsed, sockets, ws1, ws2, ws3 = spec:CountAllocNodes()
+	ws1, ws2, ws3 = ws1 or 0, ws2 or 0, ws3 or 0
+	local out = build.calcsTab.mainOutput or { }
+	local extra = out.ExtraPoints or 0
+	-- PoB Build:EstimatePlayerProgress 와 같은 계산: 무기 세트 포인트는 가장 많이 쓴 세트만큼만 일반 포인트에서 빠짐
+	local wsMax = build.maxWeaponSets or 24
+	local shared = ws1 + ws2 + ws3 - math.max(ws1, ws2, ws3)
 	local st = {
-		key = layoutKey(spec), alloc = { }, mastery = { }, jewels = { }, granted = { },
-		used = used, usedMax = 99 + 23 + extra, ascUsed = ascUsed, ascMax = 8,
+		key = layoutKey(spec), alloc = { }, mastery = { }, jewels = { }, granted = { }, modes = { },
+		used = used - shared, usedMax = 99 + wsMax + extra, ascUsed = ascUsed, ascMax = 8,
+		wsUsed = { ws1, ws2 }, wsMax = wsMax + (out.PassivePointsToWeaponSetPoints or 0),
+		calcSet = calcWeaponSet(),
 		className = spec.curClassName, ascendName = spec.curAscendClassName,
 		startId = spec.curClass and spec.curClass.startNodeId,
 		snapshot = { classId = spec.curClassId, ascendClassId = spec.curAscendClassId,
-			secondaryAscendClassId = spec.curSecondaryAscendClassId or 0, hashList = { }, masteryEffects = { } },
+			secondaryAscendClassId = spec.curSecondaryAscendClassId or 0, hashList = { }, masteryEffects = { },
+			weaponSets = { } },
 	}
-	for id in pairs(spec.allocNodes) do
+	for id, node in pairs(spec.allocNodes) do
 		st.alloc[#st.alloc + 1] = id
 		st.snapshot.hashList[#st.snapshot.hashList + 1] = id
+		local m = tonumber(node.allocMode) or 0
+		if m > 0 then
+			st.modes[tostring(id)] = m
+			st.snapshot.weaponSets[tostring(id)] = m
+		end
 	end
 	for nid, eid in pairs(spec.masterySelections) do
 		st.mastery[tostring(nid)] = eid
@@ -1747,13 +1766,43 @@ local function idList(t)
 end
 
 -- 노드에 마우스를 올렸을 때 (PoB 툴팁의 "Allocating this node will give you" 와 같은 계산)
-function es_tree_preview(id)
+-- mode: 찍을 때 쓸 무기 세트(0 = 공용). 지금 계산 중인 세트가 아닌 세트 전용 노드는 계산에 안 들어감 → otherSet
+function es_tree_preview(id, mode)
 	local spec = build.spec
 	local node = spec.nodes[id]
 	if not node then return { error = "no node" } end
+	mode = tonumber(mode) or 0
 	local calcFunc, calcBase = build.calcsTab:GetMiscCalculator(build)
 	local res = { id = id, alloc = node.alloc and true or false, base = pickStats(calcBase) }
 	local env = build.calcsTab.mainEnv
+	local cset = calcWeaponSet()
+	local nmode = node.alloc and (tonumber(node.allocMode) or 0) or mode
+	if nmode > 0 and nmode ~= cset and not node.ascendancyName then
+		res.otherSet = nmode
+	end
+	if not node.alloc and mode > 0 and not node.ascendancyName and node.path and spec.GetEffectiveAllocationPath then
+		-- 세트 전용으로 찍을 땐 다른 세트 노드 · 핵심 패시브 · 주얼 칸을 지나갈 수 없어서 경로가 달라질 수 있음
+		-- (PoB AllocNode 가 쓰는 경로 그대로)
+		local prevMode = spec.allocMode
+		spec.allocMode = mode
+		local ok, p = pcall(spec.GetEffectiveAllocationPath, spec, node)
+		spec.allocMode = prevMode
+		if not (ok and type(p) == "table" and #p > 0) then
+			res.unreachable = true
+			res.modeBlocked = true
+			return res
+		end
+		do
+			res.pathIds = idList(p)
+			if not res.otherSet then
+				local add = { }
+				for _, d in ipairs(p) do add[d] = true end
+				res.node = pickStats(calcFunc({ addNodes = { [node] = true } }))
+				if #p > 1 then res.path = pickStats(calcFunc({ addNodes = add })) end
+			end
+			return res
+		end
+	end
 	if node.alloc then
 		res.depends = idList(node.depends)
 		res.node = pickStats(calcFunc({ removeNodes = { [node] = true } }))
@@ -1813,10 +1862,35 @@ function es_tree_mastery_preview(id)
 end
 
 -- 클릭: 찍혀 있으면 해제(의존 노드 포함), 아니면 경로 포함해서 찍기. 마스터리는 effectId 필요.
-function es_tree_click(id, effectId)
+-- mode: 0 = 공용, 1·2 = 그 무기 세트 전용으로 찍기 (PoB 트리 화면의 무기 세트 찍기 모드와 같음)
+function es_tree_click(id, effectId, mode)
 	local spec = build.spec
 	local node = spec.nodes[id]
 	if not node then return { error = "노드를 찾을 수 없습니다" } end
+	mode = tonumber(mode) or 0
+	local isGlobal = node.type == "Keystone" or node.type == "Socket" or node.containJewelSocket
+	if mode > 0 and not node.ascendancyName then
+		-- PoB 와 같은 제한: 핵심 패시브 · 주얼 칸은 공용으로만, 공용 노드는 공용 모드에서만 해제
+		if isGlobal and not node.alloc then
+			return { error = "핵심 패시브 · 주얼 칸은 무기 세트 전용으로 찍을 수 없어요 (공용으로 찍어 주세요)" }
+		end
+		if node.alloc and (tonumber(node.allocMode) or 0) == 0 then
+			return { error = "공용으로 찍힌 노드예요. 공용 찍기 모드에서 해제해 주세요" }
+		end
+	end
+	if node.alloc and mode == 0 and (tonumber(node.allocMode) or 0) > 0 and not node.ascendancyName then
+		return { error = string.format("무기 세트 %d 전용 노드예요. 무기 세트 %d 찍기 모드에서 해제해 주세요",
+			node.allocMode, node.allocMode) }
+	end
+	local prevMode = spec.allocMode
+	spec.allocMode = node.ascendancyName and 0 or mode
+	local ok, res = pcall(esTreeClick, spec, node, id, effectId)
+	spec.allocMode = prevMode
+	if not ok then error(res) end
+	return res
+end
+
+function esTreeClick(spec, node, id, effectId)
 	if node.type == "Mastery" and effectId then
 		local effect = spec.tree.masteryEffects[effectId]
 		if not effect then return { error = "마스터리 효과를 찾을 수 없습니다" } end
@@ -1841,11 +1915,28 @@ end
 function es_tree_restore(snapJson)
 	local snap = (require "dkjson").decode(snapJson) or { }
 	local spec = build.spec
-	local hl, me = { }, { }
+	local hl, me, ws = { }, { }, { }
 	for _, id in ipairs(snap.hashList or { }) do hl[#hl + 1] = tonumber(id) end
 	for k, v in pairs(snap.masteryEffects or { }) do me[tonumber(k)] = tonumber(v) end
+	if type(snap.weaponSets) == "table" then
+		for k, v in pairs(snap.weaponSets) do
+			if tonumber(k) and tonumber(v) and tonumber(v) > 0 then ws[tonumber(k)] = tonumber(v) end
+		end
+	else
+		-- 무기 세트 정보가 없는 예전 스냅샷: 지금 같은 노드가 세트 전용이면 그대로 둠
+		for _, id in ipairs(hl) do
+			local n = spec.nodes[id]
+			local m = n and n.alloc and tonumber(n.allocMode) or 0
+			if m > 0 then ws[id] = m end
+		end
+	end
+	-- 속성 선택 · 선택형 노드(예: 차율라의 수행자 Choice of Power) 덮어쓰기는 복사해서 넘김:
+	-- ImportFromNodeList 안의 ResetNodes 가 spec.hashOverrides 에서 선택형 노드를 지워 버려서 같은 표를 넘기면 선택이 사라짐
+	local ov = { }
+	for k, v in pairs(spec.hashOverrides or { }) do ov[k] = v end
+	-- 인자 순서: className, classId, ascendClassId, secondaryAscendClassId, hashList, weaponSets, hashOverrides, masteryEffects, treeVersion
 	spec:ImportFromNodeList(nil, tonumber(snap.classId) or spec.curClassId, tonumber(snap.ascendClassId) or 0,
-		tonumber(snap.secondaryAscendClassId) or 0, hl, spec.hashOverrides, me, spec.treeVersion)
+		tonumber(snap.secondaryAscendClassId) or 0, hl, ws, ov, me, spec.treeVersion)
 	treeChanged()
 	return { ok = true }
 end

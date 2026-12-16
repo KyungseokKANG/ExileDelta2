@@ -13,6 +13,8 @@ from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
 from PySide6.QtGui import QBrush, QColor, QFont, QKeySequence, QPainter, QPainterPath, QPen, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
+    QButtonGroup,
+    QCheckBox,
     QFrame,
     QGraphicsPathItem,
     QGraphicsScene,
@@ -56,6 +58,9 @@ C_GRANTED = QColor("#a983e0")
 C_ADD_FILL = QColor("#3f7a3a")
 C_DEL_FILL = QColor("#a8402c")
 C_MATCH = QColor("#4fd8e8")
+# 무기 세트 전용 노드 (게임 · PoB 처럼 세트마다 다른 색)
+C_WS = {1: QColor("#ff7a59"), 2: QColor("#e46fd6")}
+WS_HEX = {1: "#ff7a59", 2: "#e46fd6"}
 
 # 노드 툴팁·결과에 보여줄 핵심 스탯
 TIP_KEYS = ["FullDPS", "CombinedDPS", "TotalDPS", "TotalEHP", "Life", "EnergyShield", "Mana", "Spirit",
@@ -267,6 +272,10 @@ class TreeWindow(QWidget):
         self.pv_want: int | None = None
         self.hl_add: set[int] = set()
         self.hl_del: set[int] = set()
+        # 무기 세트: modes = 세트 전용 노드 → 세트 번호. view_set = 보고 있는 세트(기본: 계산에 쓰는 세트 = 보통 1)
+        self.modes: dict[int, int] = {}
+        self.view_set = 1
+        self._view_cid: str | None = None
 
         root = QHBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
@@ -289,6 +298,34 @@ class TreeWindow(QWidget):
         sv.addWidget(self.h_name)
         sv.addWidget(self.h_sub)
         sv.addWidget(self.h_pts)
+
+        # 무기 세트 보기 / 찍기 모드
+        ws_row = QHBoxLayout()
+        ws_row.setSpacing(6)
+        self.ws_group = QButtonGroup(self)
+        self.ws_group.setExclusive(True)
+        self.ws_btns: dict[int, QPushButton] = {}
+        for k in (1, 2):
+            b = QPushButton(f"무기 세트 {k}")
+            b.setCheckable(True)
+            b.setToolTip(f"무기 세트 {k} 기준으로 보기: 공용 노드 + 세트 {k} 전용 노드가 찍힌 걸로 보이고,\n"
+                         f"다른 세트 전용 노드는 테두리만 표시됩니다")
+            b.setStyleSheet(f"QPushButton:checked {{ border: 2px solid {WS_HEX[k]}; color: {WS_HEX[k]}; }}")
+            self.ws_group.addButton(b, k)
+            self.ws_btns[k] = b
+            ws_row.addWidget(b)
+        self.ws_btns[1].setChecked(True)
+        self.ws_group.idClicked.connect(self.set_view_set)
+        sv.addLayout(ws_row)
+        self.ws_only = QCheckBox("이 세트 전용으로 찍기")
+        self.ws_only.setToolTip("켜면 새로 찍는 노드가 지금 보는 무기 세트 전용 포인트로 들어갑니다 (게임의 무기 세트 패시브).\n"
+                                "끄면 공용(두 세트 모두 적용)으로 찍습니다.")
+        self.ws_only.toggled.connect(self._on_ws_only)
+        sv.addWidget(self.ws_only)
+        self.ws_info = QLabel()
+        self.ws_info.setTextFormat(Qt.TextFormat.RichText)
+        self.ws_info.setWordWrap(True)
+        sv.addWidget(self.ws_info)
 
         self.search = SearchEdit(swallow_enter=False)  # Enter = 다음 찾은 노드로
         self.search.setPlaceholderText("노드 검색 (이름·효과, 한글/영문)")
@@ -334,6 +371,7 @@ class TreeWindow(QWidget):
 
         help_lab = QLabel(
             f"<span style='color:{DIM}'>좌클릭: 찍기 / 해제 (경로 자동)<br>"
+            "무기 세트 전용 노드는 세트 색 테두리로 표시 (세트 1 주황 · 세트 2 분홍)<br>"
             "마스터리: 클릭해서 효과 선택<br>드래그: 이동 · 휠: 확대/축소<br>"
             "노드에 마우스를 올리면 찍었을 때 변화를 계산합니다.<br><br>"
             "여기서 바꾼 트리는 바로 저장되고, Ctrl+C 아이템 비교도 이 트리 기준으로 계산됩니다.</span>")
@@ -558,7 +596,10 @@ class TreeWindow(QWidget):
         w_edge = max(9.0, 1.3 / s)
         w_alloc = max(16.0, 2.6 / s)
         w_hl = max(18.0, 3.0 / s)
-        alloc, add, dele = self.alloc, self.hl_add, self.hl_del
+        add, dele = self.hl_add, self.hl_del
+        modes, vs = self.modes, self.view_set
+        alloc = self.view_alloc()  # 보고 있는 세트 기준으로 찍힌 노드 (공용 + 이 세트 전용)
+        other = self.alloc - alloc  # 다른 세트 전용
         start = self.state.get("startId")
         for it, a, b, _asc in self.edges:
             in_a = a in alloc or a == start
@@ -566,9 +607,16 @@ class TreeWindow(QWidget):
             if (a in dele and in_b) or (b in dele and in_a) or (a in dele and b in dele):
                 pen = QPen(C_EDGE_DEL, w_hl)
             elif in_a and in_b:
-                pen = QPen(C_EDGE_ALLOC, w_alloc)
+                ws = modes.get(a) or modes.get(b)
+                pen = QPen(C_WS[ws] if ws in C_WS else C_EDGE_ALLOC, w_alloc)
             elif (a in add or in_a) and (b in add or in_b) and (a in add or b in add):
                 pen = QPen(C_EDGE_ADD, w_hl)
+            elif (a in other or in_a or a == start) and (b in other or in_b) and (a in other or b in other):
+                ws = modes.get(a) if a in other else modes.get(b)
+                c = QColor(C_WS.get(ws, C_EDGE_ALLOC))
+                c.setAlpha(110)
+                pen = QPen(c, w_edge)
+                pen.setStyle(Qt.PenStyle.DashLine)
             else:
                 pen = QPen(C_EDGE, w_edge)
             pen.setCapStyle(Qt.PenCapStyle.RoundCap)
@@ -592,7 +640,10 @@ class TreeWindow(QWidget):
                     fill = C_SOCKET_FILL
                 else:
                     fill = C_ALLOC
-                pen = QPen(C_ALLOC_PEN, w_node * 1.3)
+                ws = modes.get(nid)
+                pen = QPen(C_WS[ws], w_node * 2.2) if ws in C_WS else QPen(C_ALLOC_PEN, w_node * 1.3)
+            elif nid in other:
+                fill, pen = C_NODE, QPen(C_WS.get(modes.get(nid), C_NODE_PEN), w_node * 1.8)
             elif nid in self.granted:
                 fill, pen = C_GRANTED, QPen(QColor("#d6c0ff"), w_node)
             else:
@@ -619,6 +670,13 @@ class TreeWindow(QWidget):
         self.state = st
         self.alloc = set(int(x) for x in st.get("alloc") or [])
         self.granted = set(int(x) for x in st.get("granted") or [])
+        self.modes = {int(k): int(v) for k, v in (st.get("modes") or {}).items()}
+        if self._view_cid != self.cid:
+            # 캐릭터를 처음 열 때는 계산에 쓰는 세트(주 스킬의 무기 세트, 보통 1)를 기본으로
+            self._view_cid = self.cid
+            cs = int(st.get("calcSet") or 1)
+            self.view_set = cs if cs in (1, 2) else 1
+            self.ws_btns[self.view_set].setChecked(True)
         self.pv_cache.clear()
         self.hl_add, self.hl_del = set(), set()
         self._draw_starts()
@@ -640,6 +698,17 @@ class TreeWindow(QWidget):
         au, am = st.get("ascUsed", 0), st.get("ascMax", 8)
         self.h_pts.setText(f"패시브 포인트 <b style='color:{col}'>{used}</b> / {mx}"
                            f" &nbsp;·&nbsp; 전직 <b style='color:{NEG if au > am else '#ead197'}'>{au}</b> / {am}")
+        wsu, wsm = st.get("wsUsed") or [0, 0], st.get("wsMax") or 24
+        cs = int(st.get("calcSet") or 1)
+        ws_txt = " &nbsp;·&nbsp; ".join(
+            f"<span style='color:{WS_HEX[k]}'>세트 {k}</span> "
+            f"<b style='color:{NEG if (wsu[k - 1] if len(wsu) >= k else 0) > wsm else '#ead197'}'>"
+            f"{wsu[k - 1] if len(wsu) >= k else 0}</b> / {wsm}" for k in (1, 2))
+        note = f"계산 기준: 무기 세트 {cs} (주 스킬)"
+        if self.view_set != cs:
+            note += (f"<br><span style='color:{WS_HEX[self.view_set]}'>지금 무기 세트 {self.view_set} 을 보는 중 — "
+                     f"이 세트 전용 노드는 DPS · 방어 계산(세트 {cs})에 안 들어가요</span>")
+        self.ws_info.setText(f"무기 세트 포인트 &nbsp;{ws_txt}<br><span style='color:{DIM}'>{note}</span>")
         cur = s.get("stats") or {}
         base = (c.get("tree_orig") or {}).get("stats") or {}
         rows = []
@@ -684,6 +753,35 @@ class TreeWindow(QWidget):
     def on_summary(self) -> None:
         self._render_side()
 
+    # ================================================================ 무기 세트
+    def view_alloc(self) -> set[int]:
+        """보고 있는 무기 세트 기준으로 찍힌 노드: 공용 + 이 세트 전용."""
+        vs = self.view_set
+        return {i for i in self.alloc if self.modes.get(i, 0) in (0, vs)}
+
+    def click_mode(self, nid: int) -> int:
+        """이 노드를 클릭할 때 쓸 모드: 찍힌 노드는 그 노드의 세트, 새로 찍을 땐 '이 세트 전용' 체크에 따라."""
+        if nid in self.alloc:
+            return self.modes.get(nid, 0)
+        return self.view_set if self.ws_only.isChecked() else 0
+
+    def set_view_set(self, k: int) -> None:
+        if k == self.view_set:
+            return
+        self.view_set = k
+        self.ws_btns[k].setChecked(True)
+        self.pv_cache.clear()
+        self.hl_add, self.hl_del = set(), set()
+        self._restyle()
+        self._render_side()
+        if self.view.hover_id is not None:
+            self.on_hover(self.view.hover_id)
+
+    def _on_ws_only(self, _on: bool) -> None:
+        self.pv_cache.clear()
+        if self.view.hover_id is not None:
+            self.on_hover(self.view.hover_id)
+
     # ================================================================ 마우스
     def on_hover(self, nid: int | None) -> None:
         self.hl_add, self.hl_del = set(), set()
@@ -722,7 +820,7 @@ class TreeWindow(QWidget):
         def err(_m):
             self.pv_inflight = False
 
-        self.client.call("tree_preview", {"id": nid}, ok, err)
+        self.client.call("tree_preview", {"id": nid, "mode": self.click_mode(nid)}, ok, err)
 
     def _show_preview(self, pv: dict) -> None:
         if pv.get("alloc"):
@@ -757,10 +855,22 @@ class TreeWindow(QWidget):
         body = "<br>".join(l if l.startswith("<span") else html.escape(l) for l in lines)
         if body:
             parts.append(f"<span style='color:#c9c1f0'>{body}</span>")
+        ws = self.modes.get(nid) if nid in self.alloc else None
+        if ws:
+            parts.append(f"<span style='color:{WS_HEX.get(ws, DIM)}'>무기 세트 {ws} 전용으로 찍힘</span>")
+        elif nid not in self.alloc and self.ws_only.isChecked() and not n.get("asc"):
+            parts.append(f"<span style='color:{WS_HEX[self.view_set]}'>클릭하면 무기 세트 {self.view_set} 전용으로 찍어요</span>")
         if pv is None:
             parts.append(f"<span style='color:{DIM}'>변화 계산 중…</span>")
+        elif pv.get("modeBlocked"):
+            parts.append(f"<span style='color:{DIM}'>무기 세트 {self.view_set} 전용으로는 연결할 경로가 없어요 "
+                         "(다른 세트 노드 · 핵심 패시브 · 주얼 칸은 지나갈 수 없음)</span>")
         elif pv.get("unreachable"):
             parts.append(f"<span style='color:{DIM}'>지금 트리와 연결할 경로가 없습니다</span>")
+        elif pv.get("otherSet"):
+            cs = int(self.state.get("calcSet") or 1)
+            parts.append(f"<span style='color:{DIM}'>무기 세트 {pv['otherSet']} 전용이라 지금 계산(무기 세트 {cs}, "
+                         "주 스킬 기준)에는 영향이 없어요</span>")
         else:
             base = pv.get("base") or {}
             if pv.get("alloc"):
@@ -812,10 +922,19 @@ class TreeWindow(QWidget):
             return
         if button != Qt.MouseButton.LeftButton:
             return
+        ws = self.modes.get(nid, 0) if nid in self.alloc else 0
+        if ws and ws != self.view_set:
+            self.status.setText(f"무기 세트 {ws} 전용 노드예요. 위에서 '무기 세트 {ws}' 를 고르면 바꿀 수 있어요")
+            return
         if nid not in self.alloc and nid in self.pv_cache and self.pv_cache[nid].get("unreachable"):
             self.status.setText("지금 트리와 연결할 경로가 없는 노드입니다")
             return
-        self._change("tree_click", {"id": nid}, "노드 해제됨" if nid in self.alloc else "노드 찍음")
+        mode = self.click_mode(nid)
+        if nid in self.alloc:
+            msg = "노드 해제됨"
+        else:
+            msg = f"무기 세트 {mode} 전용으로 찍음" if mode else "노드 찍음"
+        self._change("tree_click", {"id": nid, "mode": mode}, msg)
 
     def _mastery_menu(self, nid: int, gpos) -> None:
         n = self.nodes[nid].n

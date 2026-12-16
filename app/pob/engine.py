@@ -254,14 +254,15 @@ class PobEngine:
     def tree_state(self) -> dict:
         return _to_py(self.g.es_tree_state())
 
-    def tree_preview(self, node_id: int) -> dict:
-        return _to_py(self.g.es_tree_preview(int(node_id)))
+    def tree_preview(self, node_id: int, mode: int = 0) -> dict:
+        """mode: 찍을 때 쓸 무기 세트 (0 = 공용, 1 · 2 = 그 세트 전용)"""
+        return _to_py(self.g.es_tree_preview(int(node_id), int(mode or 0)))
 
     def tree_mastery_preview(self, node_id: int) -> dict:
         return _to_py(self.g.es_tree_mastery_preview(int(node_id)))
 
-    def tree_click(self, node_id: int, effect=None) -> dict:
-        return _to_py(self.g.es_tree_click(int(node_id), None if effect is None else int(effect)))
+    def tree_click(self, node_id: int, effect=None, mode: int = 0) -> dict:
+        return _to_py(self.g.es_tree_click(int(node_id), None if effect is None else int(effect), int(mode or 0)))
 
     def tree_restore(self, snap: dict) -> dict:
         import json
