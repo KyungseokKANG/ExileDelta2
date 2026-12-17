@@ -1717,6 +1717,21 @@ local function calcWeaponSet()
 	return env and env.weaponSet or 1
 end
 
+-- 비교 · 장비 목록에 쓸 무기 세트: PoB 와 같게 (계산 중인 세트, 없으면 화면의 세트).
+-- PoB 0.26+ 는 activeItemSet.weaponSet(1~3), 옛 버전은 useSecondWeaponSet(true=2).
+local function activeWeaponSet()
+	local env = build.calcsTab.mainEnv
+	if env and env.weaponSet then return env.weaponSet end
+	local s = build.itemsTab.activeItemSet or {}
+	return tonumber(s.weaponSet) or (s.useSecondWeaponSet and 2 or 1)
+end
+
+local function weaponSlotFor(name, set)
+	if set == 1 or not name:match("^Weapon") then return name end
+	if weaponSetSlotName then return weaponSetSlotName(name, set) end
+	return name .. " Swap"
+end
+
 function es_tree_state()
 	local spec = build.spec
 	local used, ascUsed, secUsed, sockets, ws1, ws2, ws3 = spec:CountAllocNodes()
@@ -2037,10 +2052,9 @@ function es_equipment()
 		res.slots[#res.slots + 1] = { slot = slotName, kind = kind, label = label, nodeId = slot.nodeId,
 			item = itemInfo(itemsTab.items[slot.selItemId]), options = opts }
 	end
-	local useSecond = itemsTab.activeItemSet.useSecondWeaponSet
+	local wset = activeWeaponSet()
 	for _, name in ipairs(EQUIP_SLOTS) do
-		local sname = name
-		if useSecond and name:match("^Weapon") then sname = name .. " Swap" end
+		local sname = weaponSlotFor(name, wset)
 		local slot = itemsTab.slots[sname]
 		if slot and not slot.inactive and (name ~= "Ring 3" or slot.selItemId ~= 0 or (slot.shown and slot.shown())) then
 			if name ~= "Ring 3" or slot.selItemId ~= 0 then add(sname, slot, "gear", name) end
@@ -3112,10 +3126,11 @@ function es_compare_item(itemText, nodef)
 		res.note = "flask"
 		return res
 	end
+	local wset = activeWeaponSet()
 	for slotName, slot in pairs(itemsTab.slots) do
 		if itemsTab:IsItemValidForSlot(item, slotName) and not slot.inactive
-			and (not slot.weaponSet or slot.weaponSet == (itemsTab.activeItemSet.useSecondWeaponSet and 2 or 1))
-			and slot.shown() and not slotName:find("^Flask") and not slotName:find("^Charm") then
+			and (not slot.weaponSet or slot.weaponSet == wset)
+			and (slot.weaponSet or slot.shown()) and not slotName:find("^Flask") and not slotName:find("^Charm") then
 			local selItem = itemsTab.items[slot.selItemId]
 			local output
 			local function heavyBase(it) return it and it.baseName and (it.baseName:find("Cluster Jewel") or it.baseName == "Timeless Jewel") end

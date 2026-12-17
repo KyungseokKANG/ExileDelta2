@@ -33,6 +33,31 @@ from overlay import COL, DIM, SPIN, Overlay
 
 NUM_RE = re.compile(r"\d+(?:\.\d+)?")  # 부호(+/-)는 글자로 남기고 숫자만 입력칸
 RANGE_RE = re.compile(r"\((-?\d+(?:\.\d+)?)-(-?\d+(?:\.\d+)?)\)")
+# PoE2 옵션 DB(mods_ko.json) 티어 문장의 범위: '(26~39)~(44~66)' / '170~179'
+PAREN_TILDE_RE = re.compile(r"\((-?\d+(?:\.\d+)?)~(-?\d+(?:\.\d+)?)\)")
+BARE_TILDE_RE = re.compile(r"(?<![\d.])(-?\d+(?:\.\d+)?)~(-?\d+(?:\.\d+)?)(?![\d.])")
+
+
+TRIPLE_RE = re.compile(r"(?<![\d.(])(\d+(?:\.\d+)?)~(\d+(?:\.\d+)?)~(\d+(?:\.\d+)?)(?![\d.)])")
+
+
+def tier_max(text: str, tpl: str = "", hi: float | None = None) -> str:
+    """티어 문장 → 최고 굴림 수치 문장. 'Adds #~#' 피해 옵션('#~#' 템플릿)은 최소~최대 꼴을 남김.
+    한쪽만 범위인 '1~28~32'(괄호 없음)는 티어 평균 hi 로 '1~(28~32)' / '(1~28)~32' 중 고름."""
+    def triple(m):
+        a, b, c = m.group(1), m.group(2), m.group(3)
+        if hi is not None and abs((float(b) + float(c)) / 2 - hi) < abs((float(a) + float(c)) / 2 - hi):
+            return f"{b}~{c}"  # (a~b)~c
+        return f"{a}~{c}"  # a~(b~c)
+
+    text = TRIPLE_RE.sub(triple, text)
+    had_paren = bool(PAREN_TILDE_RE.search(text) or RANGE_RE.search(text))
+    text = RANGE_RE.sub(lambda m: m.group(2), PAREN_TILDE_RE.sub(lambda m: m.group(2), text))
+    if "#~#" in tpl or (not tpl and had_paren):
+        return text
+    return BARE_TILDE_RE.sub(lambda m: m.group(2), text)
+
+
 KINDS = [("explicit", "일반 옵션 (접두/접미)"), ("implicit", "고정 (implicit)"), ("implicit:corrupted", "타락 implicit"),
          ("rune", "룬 · 영혼 핵 (홈)"), ("desecrated", "훼손 옵션"), ("enchant", "인챈트")]
 FLAG_KO = {"Corrupted": "타락", "Searing Exarch Item": "작열의 총주교", "Eater of Worlds Item": "세계 포식자",
@@ -1054,11 +1079,25 @@ class ItemEditor(QWidget):
             else "desecrated" if ent.get("src") == "desecrated" else self.kind_combo.currentData()
         if kind not in ("explicit", "crafted", "desecrated", "fractured", "rune"):
             kind = "explicit"
-        text = RANGE_RE.sub(lambda m: m.group(2), dlg.selected_tier["text"])
+        text = dlg.selected_tier["text"]
         # 룬은 한 룬이 여러 줄(기본 + 결속됨 보너스)을 준다 → 줄마다 룬 옵션으로 추가
         parts = text.split("\n") if kind == "rune" else text.split(" / ")
-        for part in parts:
-            self._add_mod(part, kind)
+        ko_t = (ent.get("ko") or "").split(" / ")
+        en_t = (ent.get("en") or "").split(" / ")
+        if len(ko_t) != len(parts) or len(en_t) != len(parts):
+            ko_t = en_t = []
+        for i, part in enumerate(parts):
+            part = tier_max(part, ko_t[i] if ko_t else "", dlg.selected_tier.get("hi") if i == 0 else None)
+            en = ""
+            if en_t and self.model is not None and self.model.lang == "ko":
+                import ko2en
+
+                if ko2en.translate_mod(part) is None:  # 사전에 없는 문장 → 영문 템플릿에 수치를 채워 PoB 로
+                    nums = NUM_RE.findall(part)
+                    if en_t[i].count("#") == len(nums):
+                        it = iter(nums)
+                        en = re.sub("#", lambda _m: next(it), en_t[i])
+            self._add_mod(part, kind, en)
 
     # ------------------------------------------------------------ 계산
     def _copy_pob(self) -> None:
