@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import html
 import re
+import time
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QColor
@@ -807,13 +808,24 @@ class ItemCreator(QWidget):
         return cb
 
     def _bind_search(self, cb: QComboBox, handler) -> None:
+        # 검색 결과를 클릭하면 Qt 가 cb.activated 와 completer.activated 를 둘 다 보냄 → 한 번만 처리
+        # (두 번 처리하면 '옵션 추가'에서 같은 옵션이 두 줄 붙고, 두 번째 줄엔 티어표가 안 뜸)
+        last = {"i": None, "t": 0.0}
+
+        def once(i):
+            now = time.monotonic()
+            if last["i"] == i and now - last["t"] < 0.4:
+                return
+            last["i"], last["t"] = i, now
+            handler(i)
+
         def from_text(text):
             i = cb.findText(text)
             if i >= 0:
                 cb.setCurrentIndex(i)
-                handler(i)
+                once(i)
 
-        cb.activated.connect(handler)
+        cb.activated.connect(once)
         cb.completer().activated[str].connect(from_text)
 
     def _mod_row(self, r: dict, ln: dict) -> QHBoxLayout:
