@@ -807,7 +807,7 @@ class ItemCreator(QWidget):
         cb.setMinimumWidth(300)
         return cb
 
-    def _bind_search(self, cb: QComboBox, handler) -> None:
+    def _bind_search(self, cb: QComboBox, handler, preview=None) -> None:
         # 검색 결과를 클릭하면 Qt 가 cb.activated 와 completer.activated 를 둘 다 보냄 → 한 번만 처리
         # (두 번 처리하면 '옵션 추가'에서 같은 옵션이 두 줄 붙고, 두 번째 줄엔 티어표가 안 뜸)
         last = {"i": None, "t": 0.0}
@@ -825,8 +825,34 @@ class ItemCreator(QWidget):
                 cb.setCurrentIndex(i)
                 once(i)
 
+        def from_edit(text):
+            # 한글 입력 중(마지막 글자 조합 중)에 결과를 클릭하면 첫 클릭이 글자 확정에 쓰여 activated 가 안 올 수 있음
+            # → 사용자가 입력하던 칸의 글자가 목록 항목과 똑같아지면 그 항목을 고른 것으로 처리
+            if not cb.lineEdit().hasFocus():
+                return
+            i = cb.findText(text)
+            if i >= 0 and cb.itemData(i) is not None:
+                once(i)
+
         cb.activated.connect(once)
         cb.completer().activated[str].connect(from_text)
+        cb.lineEdit().textChanged.connect(from_edit)
+
+        if preview is not None:
+            # 검색어를 치고 잠깐 멈추면 첫 번째 결과를 자동으로 골라 오른쪽에 티어표를 띄움
+            timer = QTimer(cb, singleShot=True, interval=250)
+
+            def auto_first():
+                comp = cb.completer()
+                if not cb.lineEdit().hasFocus() or comp.completionCount() == 0:
+                    return
+                i = cb.findText(comp.completionModel().index(0, 0).data())
+                if i >= 0 and cb.itemData(i) is not None and not (last["i"] == i and time.monotonic() - last["t"] < 0.4):
+                    last["i"], last["t"] = i, time.monotonic()
+                    preview(i)
+
+            timer.timeout.connect(auto_first)
+            cb.lineEdit().textEdited.connect(lambda _t: timer.start())
 
     def _mod_row(self, r: dict, ln: dict) -> QHBoxLayout:
         key = (ln["kind"], ln["idx"])
@@ -889,7 +915,24 @@ class ItemCreator(QWidget):
             show_mode(True)
             send(g)
 
-        self._bind_search(cb, on_pick)
+        def on_preview(i):
+            g = cb.itemData(i)
+            if not g:
+                return
+            hybrid = " / " in g["tiers"][-1]["text"] or self.row_lines.get(key, 1) > 1
+            if not hybrid:
+                on_pick(i)  # 한 줄 옵션: 바로 반영 (입력칸은 그대로 남음)
+                return
+            # 여러 줄 옵션은 반영하면 화면을 다시 그려 입력 중인 글자가 사라짐 → 티어표만 띄우고, 티어를 고르면 반영
+            fill_tiers(g)
+            if sl.value() == 0:
+                sl.blockSignals(True)
+                sl.setValue(50)
+                sl.blockSignals(False)
+            show_mode(True)
+            self.row_state[key] = (g["key"], tc.currentData(), sl.value() / 100)
+
+        self._bind_search(cb, on_pick, preview=on_preview)
         tc.activated.connect(lambda _i: send(groups[self.row_state[key][0]]) if self.row_state.get(key) else None)
         sl.valueChanged.connect(lambda _v: self._affix_timer(
             lambda: send(groups[self.row_state[key][0]]) if self.row_state.get(key) else None))
