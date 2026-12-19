@@ -1157,6 +1157,26 @@ class CharacterPage(QWidget):
                                           "한도에 가까우면 자동 갱신을 잠시 쉽니다. 시간이 지나면 저절로 이어집니다.")
         self.refresh_char(auto=True)
 
+    def _relogin_and_refresh(self, realm: str | None, msg: str) -> None:
+        """로그인 만료 안내에 '로그인' 버튼 → 가져오기 창과 같은 OAuth 로그인 → 성공하면 다시 가져오기."""
+        import poe2_oauth
+        from dialogs import ask_yes_no
+
+        if not ask_yes_no(self, "다시 가져오기 실패",
+                          f"{msg}\n\n'로그인'을 누르면 브라우저에서 GGG OAuth 로그인을 진행합니다.",
+                          "로그인", "닫기"):
+            return
+        cid, realm, port = poe2_oauth.login_params(load_settings(), realm)
+        res = poe2_oauth.oauth_dialog(cid, realm, port, self.window())
+        if res and res.get("token"):
+            self.refresh_char()
+            return
+        p = (res or {}).get("params") or {}
+        if p.get("error"):
+            info(self, "로그인 실패", f"로그인 거부/오류: {p.get('error')} {p.get('error_description') or ''}")
+        elif res is not None:
+            info(self, "로그인", "로그인이 완료되지 않았어요. 다시 시도해 주세요.")
+
     def refresh_char(self, auto: bool = False) -> None:
         c = self._cur()
         if c is None:
@@ -1202,7 +1222,12 @@ class CharacterPage(QWidget):
                     self._auto_status("받기 실패 — 다음 회차에 다시", m)
                 else:
                     self.set_task()
-                    info(self, "다시 가져오기 실패", m)
+                    import poe2_oauth
+
+                    if poe2_oauth.is_login_error(m):
+                        self._relogin_and_refresh(src.get("realm"), m)
+                    else:
+                        info(self, "다시 가져오기 실패", m)
 
             run_async(lambda: importers.refetch_character(src["account"], src["realm"], ch, auto=auto), got, fail)
         elif src.get("link"):

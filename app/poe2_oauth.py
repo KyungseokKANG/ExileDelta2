@@ -79,6 +79,20 @@ class LoginRequired(Exception):
     pass
 
 
+def is_login_error(msg: str) -> bool:
+    """LoginRequired 에서 온 오류 문장인지 (스레드 너머로는 문자열만 옴)."""
+    return "로그인이 필요" in msg or "로그인이 만료" in msg
+
+
+def login_params(settings: dict, realm: str | None = None) -> tuple[str, str, int]:
+    """(client_id, realm, port) — oauth.txt(로컬/exe) 우선, 없으면 설정/기본값. realm 을 주면 그걸 씀."""
+    lo = local_config() or {}
+    cid = lo.get("client_id") or settings.get("oauth_client_id", "kasmablue")
+    realm = (realm if realm in OAUTH else None) or lo.get("realm") or settings.get("realm", "kakao")
+    port = lo.get("port") or settings.get("oauth_port") or DEFAULT_PORT
+    return cid, realm, int(port)
+
+
 def _ua() -> dict:
     from version import VERSION
 
