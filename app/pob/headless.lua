@@ -1451,6 +1451,11 @@ function es_get_config()
 end
 
 function es_set_config(var, value)
+	if type(var) == "string" and var:sub(1, 10) == "questnode:" then
+		es_quest_node_set(tonumber(var:sub(11)), value)
+		treeChangedGlobal()
+		return true
+	end
 	local ct = build.configTab
 	ct.configSets[ct.activeConfigSetId].input[var] = value
 	if ct.UpdateControls then ct:UpdateControls() end
@@ -1463,6 +1468,7 @@ end
 
 -- 영구 능력치(퀘스트 보상): PoB Data/QuestRewards 그대로, 설정 키는 PoB ConfigOptions 와 같은 규칙
 function es_get_quests()
+	if type(data.questRewards) ~= "table" then return es_get_quest_nodes() end
 	local ct = build.configTab
 	local input = ct.configSets[ct.activeConfigSetId].input
 	local out = { }
@@ -1499,7 +1505,16 @@ function es_set_configs(json)
 	local t = dkjson.decode(json) or { }
 	local ct = build.configTab
 	local input = ct.configSets[ct.activeConfigSetId].input
-	for k, v in pairs(t) do input[k] = v end
+	local nodes = false
+	for k, v in pairs(t) do
+		if type(k) == "string" and k:sub(1, 10) == "questnode:" then
+			es_quest_node_set(tonumber(k:sub(11)), v)
+			nodes = true
+		else
+			input[k] = v
+		end
+	end
+	if nodes then build.spec:AddUndoState(); build.treeTab.modFlag = true end
 	if ct.UpdateControls then ct:UpdateControls() end
 	ct:BuildModList()
 	build.modFlag = true
@@ -1672,6 +1687,106 @@ local function treeChanged()
 	build.modFlag = true
 	build.buildFlag = true
 	frame()
+end
+treeChangedGlobal = treeChanged
+
+-------------------------------------------------------------------------------
+-- 영구 능력치(퀘스트 보상) — PoB2 v0.27.0~ : Data/QuestRewards · 설정 'Quest Rewards' 가 없어지고
+-- 트리의 퀘스트 보상 노드(isQuestReward, 경로 없이 찍는 노드)로 바뀜. '영구 능력치' 탭은 이 노드를
+-- 그대로 찍고/풀고/선택지를 바꿈 → 트리 창과 같은 자료라 어느 쪽에서 바꿔도 서로 따라감.
+-- var = "questnode:<노드 id>". 막 · 지역은 PoB 자료에 없어서 노드 이름으로 붙임 (모르는 건 '기타').
+-------------------------------------------------------------------------------
+local ES_QUEST_NODE_INFO = {
+	["Head of the Winter Wolf"] = { 1, "Clearfell", "Beira" },
+	["Candlemass' Essence"] = { 1, "Ogham Manor", "Candlemass" },
+	["Clan Relics"] = { 2, "Valley of the Titans", "Medallion" },
+	["Sisters of Garukhan"] = { 2, "Spires of Deshar", "Sisters of Garukhan Shrine" },
+	["Venom Draught"] = { 3, "Venom Crypts", "Venom Draught" },
+	["The Flame Core"] = { 3, "Jiquani's Machinarium", "Blackjaw" },
+	["Eye of Hinekora"] = { 4, "Eye of Hinekora", "Silent Hall" },
+	["Karui Lesson"] = { 4, "Eye of Hinekora", "Tribal Medicine" },
+	["Tattoo of Tawhoa"] = { 4, "Halls of the Dead", "Tawhoa's Test" },
+	["Tattoo of Tasalio"] = { 4, "Halls of the Dead", "Tasalio's Test" },
+	["Tattoo of Ngamahu"] = { 4, "Halls of the Dead", "Ngamahu's Test" },
+	["Goddess of Justice"] = { 4, "Abandoned Prison", "Goddess of Justice" },
+	["Mysterious Vial"] = { 5, "The Cisterns", "Mysterious Vial" },
+	["Gemcrust Skull"] = { 5, "Blighted Crypt", "Gemcrust Skull" },
+}
+
+local function questOptText(o)
+	return table.concat(o.sd or o.stats or { }, "\n")
+end
+
+local function questNodeIds()
+	local ids = { }
+	for id, n in pairs(build.spec.tree.nodes) do
+		if n.isQuestReward then ids[#ids + 1] = id end
+	end
+	table.sort(ids)
+	return ids
+end
+
+function es_get_quest_nodes()
+	local spec = build.spec
+	local out = { }
+	for _, id in ipairs(questNodeIds()) do
+		local base = spec.tree.nodes[id]
+		local cur = spec.nodes[id] or base
+		local info = ES_QUEST_NODE_INFO[base.dn]
+		local e = { var = "questnode:" .. id, node = id, act = info and info[1] or 99,
+			desc = info and ("Act " .. info[1]) or "Other",
+			area = info and info[2] or "", info = info and info[3] or base.dn, name = base.dn }
+		if base.isMultipleChoiceVariant and base.options then
+			e.type = "list"
+			e.options = { }
+			e.value = "None"
+			local ov = spec.hashOverrides[id]
+			for k, o in ipairs(base.options) do
+				e.options[k] = questOptText(o)
+				if cur.alloc and ov and ov.variantEffectId == o.effectId then e.value = e.options[k] end
+			end
+			if cur.alloc and e.value == "None" and e.options[1] then e.value = e.options[1] end
+		else
+			e.type = "check"
+			e.stat = table.concat(base.sd or { }, "\n")
+			e.value = cur.alloc and true or false
+		end
+		e.order = #out + 1
+		out[#out + 1] = e
+	end
+	table.sort(out, function(a, b)
+		if a.act ~= b.act then return a.act < b.act end
+		return a.order < b.order
+	end)
+	return out
+end
+
+-- 퀘스트 보상 노드 하나: check 는 true/false, list 는 선택지 문장(questOptText) 또는 "None"
+function es_quest_node_set(id, value)
+	local spec = build.spec
+	local node = id and spec.nodes[id]
+	if not node or not node.isQuestReward then return false end
+	local want, effectId = value == true, nil
+	if node.isMultipleChoiceVariant then
+		want = type(value) == "string" and value ~= "None"
+		if want then
+			for _, o in ipairs(spec.tree.nodes[id].options or { }) do
+				if questOptText(o) == value then effectId = o.effectId end
+			end
+			if not effectId then return false end
+		end
+	end
+	local prevMode = spec.allocMode
+	spec.allocMode = 0
+	if not want then
+		if node.alloc then spec:DeallocNode(node) end
+	else
+		if effectId then spec:SwitchVariantNode(id, effectId) end
+		node = spec.nodes[id]
+		if not node.alloc then spec:AllocNode(node) else spec:BuildAllDependsAndPaths() end
+	end
+	spec.allocMode = prevMode
+	return true
 end
 
 local function ascendVisible(spec, n)

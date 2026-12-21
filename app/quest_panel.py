@@ -30,7 +30,7 @@ def act_ko(desc: str) -> str:
     m = re.match(r"Interlude (\d+)$", desc or "")
     if m:
         return f"막간 {m.group(1)}"
-    return {"Epilog": "에필로그", "Epilogue": "에필로그"}.get(desc, desc)
+    return {"Epilog": "에필로그", "Epilogue": "에필로그", "Other": "기타"}.get(desc, desc)
 
 
 def lines_of(text: str) -> list[str]:
@@ -87,7 +87,8 @@ class QuestCard:
         self.quests: list[dict] = []
 
         self.info = QLabel(
-            "캠페인 퀘스트로 영구히 받는 보상이에요 (PoB Configuration 의 Quest Rewards 와 같은 값).<br>"
+            "캠페인 퀘스트로 영구히 받는 보상이에요. PoB2 0.27 부터는 패시브 트리의 <b>퀘스트 보상 노드</b>와 같은 값이라 "
+            "여기서 바꾸면 트리에도, 트리에서 찍으면 여기에도 반영돼요.<br>"
             f"<span style='color:{DIM}'>계정에서 가져온 캐릭터는 받은 보상이 자동으로 체크돼요. "
             "바꾸면 바로 다시 계산하고, PoB 코드로 복사해도 그대로 들어가요. 하나만 고르는 보상은 목록에서 골라 주세요."
             "</span>")
@@ -197,7 +198,7 @@ class QuestCard:
             self.body.addWidget(box)
 
     def _row(self, grid: QGridLayout, r: int, q: dict, ready: bool) -> None:
-        where = f"{q.get('area', '')} · {q.get('info', '')}"
+        where = " · ".join(x for x in (q.get("area"), q.get("info")) if x)
         place = QLabel(where)
         place.setTextFormat(Qt.TextFormat.PlainText)
         place.setStyleSheet(f"color: {DIM};")
