@@ -178,7 +178,9 @@ class SearchDialog(FramelessDialog):
             it.setToolTip(e["en"])
             self.list.addItem(it)
             self.list.setItemWidget(it, ResultRow(db, e, e["key"] in existing))
-        self.list.currentRowChanged.connect(self._show_detail)
+        self.list.currentRowChanged.connect(self._show_detail)  # ↑↓ 키 이동
+        # 클릭하면 이미 고른 줄이어도 항상 티어를 다시 표시 (currentRowChanged 는 같은 줄이면 안 옴)
+        self.list.itemClicked.connect(lambda it: self._show_detail(self.list.row(it)))
         self.list.itemDoubleClicked.connect(lambda _: self._accept_current())
         split.addWidget(self.list, 3)
 
@@ -247,12 +249,13 @@ class SearchDialog(FramelessDialog):
             self.list.item(i).setHidden(not ok)
             shown += ok
         self.count.setText(f"{shown}개 옵션")
-        cur = self.list.currentItem()
-        if cur is None or cur.isHidden():
-            self._select_next(0, 1)
-        self.add_btn.setEnabled(shown > 0)
-        if shown == 0:
-            self._show_detail(-1)
+        # 검색하면 아무것도 고르지 않은 목록만 → 사용자가 클릭(또는 ↓)해서 고르면 티어 표시
+        self._shown = shown
+        self.list.blockSignals(True)
+        self.list.setCurrentRow(-1)
+        self.list.clearSelection()
+        self.list.blockSignals(False)
+        self._show_detail(-1)
 
     def _select_next(self, start: int, step: int) -> None:
         i = start
@@ -265,7 +268,7 @@ class SearchDialog(FramelessDialog):
     def _show_detail(self, row: int) -> None:
         if row < 0 or row >= len(self.entries) or self.list.item(row).isHidden():
             self._cur_entry = None
-            self.d_title.setText("검색 결과가 없습니다")
+            self.d_title.setText("왼쪽 목록에서 옵션을 고르세요" if getattr(self, "_shown", 0) else "검색 결과가 없습니다")
             self.d_en.setText("")
             self.table.setRowCount(0)
             self._update_add_btn()

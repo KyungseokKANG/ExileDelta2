@@ -305,6 +305,11 @@ local function es_desugar_continue(src)
 	emit(len)
 	return table.concat(out)
 end
+-- PoB2 런타임의 'const x = ...' (읽기 전용 지역 변수, v0.27.0~) → 'local x = ...'.
+-- 줄 맨 앞의 'const <이름>' 만 (그 꼴은 표준 Lua 문법으로는 올 수 없음; 't.const', 'local const' 등은 그대로)
+function es_desugar_const(line)
+	return (line:gsub("^(%s*)const(%s+[%a_])", "%1local%2"))
+end
 function es_loadfile(fileName)
 	local func, err = loadfile(fileName)
 	if func or not (tostring(err):find("expected near") or tostring(err):find("near '?'", 1, true)
@@ -316,7 +321,7 @@ function es_loadfile(fileName)
 	local src = f:read("*a")
 	f:close()
 	local out = {}
-	for line in (src .. "\n"):gmatch("([^\n]*)\n") do out[#out + 1] = es_desugar_lambda(es_desugar_safe(es_desugar_inline(line))) end
+	for line in (src .. "\n"):gmatch("([^\n]*)\n") do out[#out + 1] = es_desugar_lambda(es_desugar_safe(es_desugar_inline(es_desugar_const(line)))) end
 	local func2, err2 = loadstring(es_desugar_continue(table.concat(out, "\n")), "@" .. fileName)
 	if func2 then return func2 end
 	return nil, err2
